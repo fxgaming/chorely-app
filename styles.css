@@ -298,3 +298,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .pcol .pname { width: 100%; }
 .pct { font-size: 0.8125rem; font-weight: 700; color: var(--muted); padding-left: 4px; }
 .sheet .example { background: var(--card); color: var(--ink); padding: 12px; border-radius: 14px; }
+
+/* Toasts end with a quick fade (TOAST_FADE_MS in ui.js). */
+.toast { opacity: 1; transition: opacity .25s ease-out; }
+.toast.fading { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .toast { transition: none; } }

@@ -6,7 +6,7 @@ const CHORE_ICONS = ["./chore-icons/bins-to-curb.svg","./chore-icons/brush-pets.
 const INTRO_ART = ["./intro/intro-split.svg","./intro/intro-library.svg","./intro/intro-checkoff.svg"];
 // END GENERATED INTRO ART
 const PREFIX = 'chorely-';
-const CACHE = PREFIX + 'v9';
+const CACHE = PREFIX + 'v10';
 const FILES = ['./', './index.html', './styles.css', './ui.js', './core.js', './store.js', './library.js', './config.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/maskable-512.png', './chore-icon-ids.js', ...CHORE_ICONS, ...INTRO_ART];
 const scope = () => self.registration.scope;

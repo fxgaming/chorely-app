@@ -80,8 +80,10 @@ function askPersist() {
     navigator.storage.persisted().then((p) => (p ? true : navigator.storage.persist())).catch(() => {});
   } catch { /* not supported */ }
 }
-// How long toasts stay: check-off/uncheck (with Undo) 2.5 s, other Undo toasts 4 s, plain messages 3.5 s.
-export const TOAST_MS = { check: 2500, undo: 4000, plain: 3500 };
+// How long toasts stay in total, including the fade at the end: check-off/uncheck 1.5 s,
+// other Undo toasts 4 s, plain messages 3.5 s. TOAST_FADE_MS matches .toast.fading in styles.css.
+export const TOAST_MS = { check: 1500, undo: 4000, plain: 3500 };
+export const TOAST_FADE_MS = 250;
 function commitWithUndo(next) {
   const label = C.lastUndoLabel(next);
   const ms = label === 'Checked off' || label === 'Marked not done' ? TOAST_MS.check : TOAST_MS.undo;
@@ -499,7 +501,7 @@ function sheetHtml() {
 // ---------- render ----------
 function render() {
   const screens = { splash, intro, welcome, setup1, library, setup3, home, people, history: historyScreen };
-  const toast = ui.toast && !ui.sheet ? '<div class="toast" role="status"><span>' + esc(ui.toast.text) + '</span>' + (ui.toast.undo ? '<button data-action="undo">Undo</button>' : '') + '</div>' : '';
+  const toast = ui.toast && !ui.sheet ? '<div class="toast' + (ui.toast.fading ? ' fading' : '') + '" role="status"><span>' + esc(ui.toast.text) + '</span>' + (ui.toast.undo ? '<button data-action="undo">Undo</button>' : '') + '</div>' : '';
   const active = document.activeElement && document.activeElement.id;
   $app.innerHTML = screens[ui.screen]() + sheetHtml() + toast;
   document.title = APP_NAME;
@@ -516,10 +518,15 @@ function render() {
   if (ui.toast) {
     // Each new toast starts its own full timer; re-rendering the same toast doesn't extend it.
     const t = ui.toast;
+    // A new toast clears the old timers (so it shows at full opacity). "fading" lives on the toast
+    // object, so a re-render mid-fade draws it faded rather than bringing it back.
     if (render.toast !== t) {
       render.toast = t;
       clearTimeout(render.t);
-      render.t = setTimeout(() => { if (ui.toast === t) { ui.toast = null; $app.querySelector('.toast')?.remove(); } }, t.ms || (t.undo ? TOAST_MS.undo : TOAST_MS.plain));
+      clearTimeout(render.fade);
+      const total = t.ms || (t.undo ? TOAST_MS.undo : TOAST_MS.plain);
+      render.fade = setTimeout(() => { if (ui.toast === t) { t.fading = true; $app.querySelector('.toast')?.classList.add('fading'); } }, total - TOAST_FADE_MS);
+      render.t = setTimeout(() => { if (ui.toast === t) { ui.toast = null; $app.querySelector('.toast')?.remove(); } }, total);
     }
   }
 }
