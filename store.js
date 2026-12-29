@@ -1,14 +1,13 @@
 // Persistence and validation at the boundary: localStorage, backup files, share links.
 import { STORAGE_KEY, SHARE_PARAM, APP_NAME } from './config.js';
 import { ICON_IDS, GENERIC_ICON } from './chore-icon-ids.js';
-import { MAX_MEMBERS, MIN_MEMBERS, weekStartOf, emptyState, splitChores, buildWeekTasks } from './core.js';
+import { MAX_MEMBERS, MIN_MEMBERS, MAX_CHORES, RECAP_MAX, weekStartOf, emptyState, splitChores, buildWeekTasks } from './core.js';
 
 const NAME_MAX = 24;
 const KNOWN_ICONS = new Set(ICON_IDS);
 /** Icon id for a chore, from the generated known list only. Chores outside the library (custom ones) get the generic icon. */
 export const iconFor = (choreId) => (typeof choreId === 'string' && choreId !== GENERIC_ICON && KNOWN_ICONS.has(choreId) ? choreId : GENERIC_ICON);
 const CHORE_NAME_MAX = 40;
-const MAX_CHORES = 200;
 
 const GRAPHEMES = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 /** Cut to at most max UTF-16 units (the old limit, matching input maxlength) without splitting a character. */
@@ -84,7 +83,14 @@ export function validateState(raw, todayIso) {
       const done = !!t.done;
       // A removed member keeps credit for what they finished; their open tasks go to the chore's owner.
       const keep = ids.has(t.assigneeId) || (done && Object.hasOwn(formerNames, t.assigneeId));
-      return { id: t.id, choreId: t.choreId, day: t.day, assigneeId: keep ? t.assigneeId : byChore.get(t.choreId), minutes: t.minutes, done, swapped: !!t.swapped && keep };
+      const swapped = !!t.swapped && keep;
+      return {
+        id: t.id, choreId: t.choreId, day: t.day, assigneeId: keep ? t.assigneeId : byChore.get(t.choreId), minutes: t.minutes, done, swapped,
+        // 1.1 flags, stored only when set (v10 ignores them): let go, how a moved task moved, carried over from last week.
+        ...(t.letGo === true && !done ? { letGo: true } : {}),
+        ...(swapped && (t.moved === 'handover' || t.moved === 'trade') ? { moved: t.moved } : {}),
+        ...(t.carried === true ? { carried: true } : {}),
+      };
     });
   tasks = dedupeById(tasks);
   // Partial first week (set up midweek); older saves have none and are full weeks.
@@ -96,6 +102,7 @@ export function validateState(raw, todayIso) {
     tasksDone: +e.tasksDone || 0, tasksTotal: +e.tasksTotal || 0, minutesDone: +e.minutesDone || 0, minutesTotal: +e.minutesTotal || 0,
   }));
   const s = raw.streak || {};
+  const recap = validRecap(raw.recap, start, choreIds);
   return {
     ...base,
     phase,
@@ -108,6 +115,22 @@ export function validateState(raw, todayIso) {
       ...(isIso(s.lastWeek) ? { lastWeek: s.lastWeek } : {}),
       ...(isNum(s.skippedWeeks, 0, 1e4) ? { skippedWeeks: Math.floor(s.skippedWeeks) } : {}),
     },
+    ...(recap ? { recap } : {}),
+  };
+}
+
+const RECAP_WHY = new Set(['kept', 'reset', 'skipped', 'short']);
+const count = (n) => (isNum(n, 0, 1e5) ? Math.floor(n) : 0);
+/** The Monday recap card, only for the week it was made for. Anything odd drops the card, never the household. */
+function validRecap(r, weekStart, choreIds) {
+  if (!isObj(r) || r.forWeek !== weekStart || !isIso(r.weekStart) || !RECAP_WHY.has(r.why)) return null;
+  const missed = (Array.isArray(r.missed) ? r.missed : []).filter((x) => isObj(x) && choreIds.has(x.choreId) && isNum(x.minutes, 1, 600)).slice(0, RECAP_MAX)
+    .map((x) => ({ choreId: x.choreId, assigneeId: isId(x.assigneeId) ? x.assigneeId : null, minutes: x.minutes, ...(x.carried === true ? { carried: true } : {}) }));
+  return {
+    weekStart: r.weekStart, forWeek: r.forWeek, why: r.why,
+    streak: count(r.streak), skipped: count(r.skipped), days: isNum(r.days, 1, 7) ? Math.floor(r.days) : 7,
+    tasksDone: count(r.tasksDone), tasksTotal: count(r.tasksTotal), minutesDone: count(r.minutesDone),
+    missed, more: count(r.more),
   };
 }
 
@@ -161,6 +184,42 @@ export function saveState(storage, state) {
 export function clearState(storage) {
   storage.removeItem(STORAGE_KEY);
   storage.removeItem(ORIGINAL_KEY);
+  clearDraft(storage);
+}
+
+// ---------- setup draft (before "Start my week") ----------
+/** Setup in progress lives under its own key, never in the household save, so it can't overwrite a household. */
+export const DRAFT_KEY = STORAGE_KEY + ':draft';
+const DRAFT_SCREENS = ['setup1', 'library', 'setup3'];
+export function saveDraft(storage, draft, screen) {
+  const data = {
+    v: 1, screen: DRAFT_SCREENS.includes(screen) ? screen : 'setup1',
+    name: draft.name, members: draft.members, chores: [...draft.selected.values()],
+    pins: draft.pins || {}, owners: draft.owners || {}, fromShare: !!draft.fromShare,
+  };
+  try { storage.setItem(DRAFT_KEY, JSON.stringify(data)); return true; } catch { return false; }
+}
+export function clearDraft(storage) {
+  try { storage.removeItem(DRAFT_KEY); } catch { /* storage blocked */ }
+}
+/** The saved setup draft, validated, as { draft, screen }, or null. Names may still be empty mid-setup. */
+export function loadDraft(storage) {
+  let raw = null;
+  try { raw = JSON.parse(storage.getItem(DRAFT_KEY) || 'null'); } catch { return null; }
+  if (!isObj(raw) || raw.v !== 1 || !Array.isArray(raw.members)) return null;
+  const members = raw.members.slice(0, MAX_MEMBERS).filter((m) => isObj(m) && isId(m.id) && (m.share === 1 || m.share === 0.5))
+    .map((m) => ({ id: m.id, name: typeof m.name === 'string' ? clipText(m.name.replace(/[\u0000-\u001f\u007f<>]/g, ''), NAME_MAX) : '', share: m.share }));
+  const ids = new Set(members.map((m) => m.id));
+  if (members.length < MIN_MEMBERS || ids.size !== members.length) return null;
+  const chores = dedupeById((Array.isArray(raw.chores) ? raw.chores : []).map((c) => validChore({ ...c, assigneeId: null, pinned: false }, ids)).filter(Boolean)).slice(0, MAX_CHORES);
+  const choreIds = new Set(chores.map((c) => c.id));
+  const picks = (o) => Object.fromEntries(Object.entries(isObj(o) ? o : {}).filter(([k, v]) => choreIds.has(k) && ids.has(v)));
+  let screen = DRAFT_SCREENS.includes(raw.screen) ? raw.screen : 'setup1';
+  if (screen === 'setup3' && !chores.length) screen = 'library';
+  return {
+    screen,
+    draft: { name: cleanText(raw.name, 30), members, selected: new Map(chores.map((c) => [c.id, c])), pins: picks(raw.pins), owners: picks(raw.owners), fromShare: !!raw.fromShare },
+  };
 }
 
 // ---------- backup ----------

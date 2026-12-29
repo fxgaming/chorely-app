@@ -20,7 +20,7 @@ export const COPY = {
   welcomeCta: 'Set up my household',
   welcomeShare: 'Have a share link? Paste it to copy a setup.',
   balanced: 'Everyone\u2019s load is balanced',
-  close: (gap) => 'Close: ' + gap + ' min apart',
+  close: (gap) => 'Up to ' + gap + ' min from target',
   freshWeek: 'Fresh week!',
   shareWarning: 'Anyone with this link can see your household name, first names, and chores. It copies the setup once. It does not sync.',
 };

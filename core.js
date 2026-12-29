@@ -2,6 +2,7 @@
 
 export const MAX_MEMBERS = 8;
 export const MIN_MEMBERS = 1;
+export const MAX_CHORES = 200; // household chore limit (store.js validates against it)
 export const GOOD_WEEK_RATE = 0.7; // share of tasks done that keeps the household streak going
 export const BALANCED_WITHIN_MIN = 10;
 export const HISTORY_LIMIT = 52;
@@ -192,7 +193,8 @@ export function fairTasks(tasks, members, chores) {
   const out = tasks.map((t) => ({ ...t }));
   const free = [];
   for (const t of out) {
-    if (ids.has(t.assigneeId) && (t.done || t.swapped || pinned.has(t.choreId))) load[t.assigneeId] += t.minutes;
+    if (ids.has(t.assigneeId) && t.letGo) continue; // let go: not owed, and stays with its person
+    if (ids.has(t.assigneeId) && (t.done || t.swapped || t.carried || pinned.has(t.choreId))) load[t.assigneeId] += t.minutes;
     else free.push(t);
   }
   free.sort((a, b) => b.minutes - a.minutes || (a.id < b.id ? -1 : 1));
@@ -209,17 +211,28 @@ export function fairTasks(tasks, members, chores) {
   return out;
 }
 
-/** Rebuild this week's tasks after chores change, keeping check-offs and swaps. */
+const byDay = (a, b) => a.day - b.day || b.minutes - a.minutes || (a.id < b.id ? -1 : 1);
+/** Optional task flags (let go, how it moved, carried over) are stored only when set, so saves stay small and v10 reads them as plain tasks. */
+function withFlags(t, { letGo = false, moved = null, carried = false }) {
+  const { letGo: _l, moved: _m, carried: _c, ...base } = t;
+  return { ...base, ...(letGo && !base.done ? { letGo: true } : {}), ...(moved && base.swapped ? { moved } : {}), ...(carried ? { carried: true } : {}) };
+}
+/** Rebuild this week's tasks after chores change, keeping check-offs, swaps, let-go chores and carry-overs. */
 export function syncWeek(state) {
   const old = new Map(state.week.tasks.map((t) => [t.id, t]));
   const memberIds = new Set(state.household.members.map((m) => m.id));
+  const owner = new Map(state.household.chores.map((c) => [c.id, c.assigneeId]));
   const firstDay = state.week.firstDay || 0;
   let tasks = buildWeekTasks(state.household.chores, state.week.start, firstDay).map((t) => {
     const prev = old.get(t.id);
     if (!prev) return t;
-    const keepAssignee = (prev.swapped || prev.done) && memberIds.has(prev.assigneeId);
-    return { ...t, done: prev.done, swapped: prev.swapped && keepAssignee, assigneeId: keepAssignee ? prev.assigneeId : t.assigneeId };
+    const keepAssignee = (prev.swapped || prev.done || prev.letGo) && memberIds.has(prev.assigneeId);
+    return withFlags({ ...t, done: prev.done, swapped: prev.swapped && keepAssignee, assigneeId: keepAssignee ? prev.assigneeId : t.assigneeId }, { letGo: prev.letGo, moved: prev.moved });
   });
+  // Carried-over chores aren't part of the plan: keep them while the chore exists.
+  const carried = state.week.tasks.filter((t) => t.carried && owner.has(t.choreId)).map((t) =>
+    memberIds.has(t.assigneeId) || t.done ? t : withFlags({ ...t, assigneeId: owner.get(t.choreId), swapped: false }, { letGo: t.letGo, carried: true }));
+  tasks = [...tasks, ...carried].sort(byDay);
   if (firstDay > 0) tasks = fairTasks(tasks, state.household.members, state.household.chores);
   return { ...state, week: { ...state.week, tasks } };
 }
@@ -254,7 +267,7 @@ export function startHousehold(state, { name, members, chores }, todayIso) {
 }
 
 function snapshot(state) {
-  return JSON.stringify({ household: state.household, week: state.week, history: state.history, streak: state.streak });
+  return JSON.stringify({ household: state.household, week: state.week, history: state.history, streak: state.streak, recap: state.recap ?? null });
 }
 /** Apply a change and remember the previous state for undo. */
 export function withUndo(state, label, change) {
@@ -282,7 +295,10 @@ export function toggleTask(state, taskId) {
   const isMember = state.household.members.some((m) => m.id === t.assigneeId);
   const owner = state.household.chores.find((c) => c.id === t.choreId)?.assigneeId;
   // Un-checking a removed member's task hands it back to the chore's current owner.
-  const reopen = (x) => (t.done && !isMember && owner ? { ...x, done: false, assigneeId: owner, swapped: false } : { ...x, done: !x.done });
+  // Checking off a let-go chore counts it as done after all.
+  const reopen = (x) => (t.done && !isMember && owner
+    ? withFlags({ ...x, done: false, assigneeId: owner, swapped: false }, { carried: x.carried })
+    : withFlags({ ...x, done: !x.done }, { moved: x.moved, carried: x.carried }));
   return withUndo(state, t.done ? 'Marked not done' : 'Checked off', (s) => mapTask(s, taskId, reopen));
 }
 
@@ -290,7 +306,8 @@ export function toggleTask(state, taskId) {
 export function handOverTask(state, taskId, memberId) {
   const t = state.week.tasks.find((x) => x.id === taskId);
   if (!t || t.assigneeId === memberId || !state.household.members.some((m) => m.id === memberId)) return state;
-  return withUndo(state, 'Swapped', (s) => mapTask(s, taskId, (x) => ({ ...x, assigneeId: memberId, swapped: true })));
+  const name = state.household.members.find((m) => m.id === memberId).name;
+  return withUndo(state, 'Handed to ' + name, (s) => mapTask(s, taskId, (x) => withFlags({ ...x, assigneeId: memberId, swapped: true }, { moved: 'handover', carried: x.carried })));
 }
 
 /** Trade two tasks between their assignees for this week only. */
@@ -303,7 +320,7 @@ export function swapTasks(state, taskIdA, taskIdB) {
     week: {
       ...s.week,
       tasks: s.week.tasks.map((t) =>
-        t.id === a.id ? { ...t, assigneeId: b.assigneeId, swapped: true } : t.id === b.id ? { ...t, assigneeId: a.assigneeId, swapped: true } : t
+        t.id === a.id ? withFlags({ ...t, assigneeId: b.assigneeId, swapped: true }, { moved: 'trade', carried: t.carried }) : t.id === b.id ? withFlags({ ...t, assigneeId: a.assigneeId, swapped: true }, { moved: 'trade', carried: t.carried }) : t
       ),
     },
   }));
@@ -314,7 +331,7 @@ export function weekLoads(state, tasks = state.week.tasks) {
   const out = {};
   for (const m of state.household.members) out[m.id] = { assigned: 0, done: 0 };
   for (const t of tasks) {
-    if (!out[t.assigneeId]) continue;
+    if (!out[t.assigneeId] || t.letGo) continue; // a let-go chore isn't work still owed
     out[t.assigneeId].assigned += t.minutes;
     if (t.done) out[t.assigneeId].done += t.minutes;
   }
@@ -345,11 +362,30 @@ export function moveOptions(members, chores, choreId) {
 }
 /** Share-weighted targets for this week's tasks. */
 export function weekTargets(state) {
-  const total = state.week.tasks.filter((t) => state.household.members.some((m) => m.id === t.assigneeId)).reduce((s, t) => s + t.minutes, 0);
+  const total = state.week.tasks.filter((t) => !t.letGo && state.household.members.some((m) => m.id === t.assigneeId)).reduce((s, t) => s + t.minutes, 0);
   const shareSum = state.household.members.reduce((s, m) => s + m.share, 0) || 1;
   const out = {};
   for (const m of state.household.members) out[m.id] = (total * m.share) / shareSum;
   return out;
+}
+/**
+ * This week's fair split, from this week's tasks (after hand-overs, trades, carry-overs and let-go chores).
+ * The banner, the minutes and the owners all come from here. Same tolerance as the every-week plan.
+ */
+export function weekBalance(state) {
+  const wl = weekLoads(state);
+  const targetsNow = weekTargets(state);
+  const loadsNow = {};
+  const done = {};
+  let gap = 0;
+  for (const m of state.household.members) {
+    loadsNow[m.id] = wl[m.id].assigned;
+    done[m.id] = wl[m.id].done;
+    gap = Math.max(gap, Math.abs(loadsNow[m.id] - targetsNow[m.id]));
+  }
+  gap = Math.round(gap);
+  const total = Object.values(loadsNow).reduce((s, n) => s + n, 0);
+  return { balanced: gap <= BALANCED_WITHIN_MIN, gap, targets: targetsNow, loads: loadsNow, done, total };
 }
 const assignedMap = (state, tasks) => Object.fromEntries(Object.entries(weekLoads(state, tasks)).map(([k, v]) => [k, v.assigned]));
 /** "Hand it over this week" options for a task, fairest first: receiver's new week total and target. */
@@ -370,12 +406,25 @@ export function tradeOptions(state, taskId) {
   if (!t || !isMember(t.assigneeId)) return [];
   const target = weekTargets(state);
   return state.week.tasks
-    .filter((x) => !x.done && x.assigneeId !== t.assigneeId && x.id !== t.id && isMember(x.assigneeId))
+    .filter((x) => !x.done && !x.letGo && x.assigneeId !== t.assigneeId && x.id !== t.id && isMember(x.assigneeId))
     .map((x, i) => {
       const after = assignedMap(state, state.week.tasks.map((y) => (y.id === t.id ? { ...y, assigneeId: x.assigneeId } : y.id === x.id ? { ...y, assigneeId: t.assigneeId } : y)));
       return { taskId: x.id, memberId: x.assigneeId, total: after[x.assigneeId], target: target[x.assigneeId], gap: spread(ms, after, target), i };
     })
     .sort((a, b) => a.gap - b.gap || a.i - b.i);
+}
+
+/**
+ * Let go of missed chores (with Undo). A let-go chore is not done: it still counts in the weekly goal's
+ * total, so letting go never helps the streak, but it is no longer work owed in the fair split.
+ */
+export function letGoTasks(state, taskIds) {
+  const want = new Set(taskIds);
+  const hit = new Set(state.week.tasks.filter((t) => want.has(t.id) && !t.done && !t.letGo).map((t) => t.id));
+  if (!hit.size) return state;
+  return withUndo(state, hit.size === 1 ? 'Let go' : 'Let go of ' + hit.size, (s) => ({
+    ...s, week: { ...s.week, tasks: s.week.tasks.map((t) => (hit.has(t.id) ? { ...t, letGo: true } : t)) },
+  }));
 }
 
 /** Manual reassignment: pins the chore to a member and updates open tasks this week. */
@@ -431,7 +480,7 @@ export function removeMember(state, memberId) {
     );
     const byChore = new Map(chores.map((c) => [c.id, c.assigneeId]));
     const tasks = s.week.tasks.map((t) =>
-      t.assigneeId === memberId && !t.done ? { ...t, assigneeId: byChore.get(t.choreId), swapped: false } : t
+      t.assigneeId === memberId && !t.done ? withFlags({ ...t, assigneeId: byChore.get(t.choreId), swapped: false }, { letGo: t.letGo, carried: t.carried }) : t
     );
     const formerNames = { ...(s.week.formerNames || {}), [memberId]: gone.name };
     return { ...s, household: { ...s.household, members, chores }, week: { ...s.week, tasks, formerNames } };
@@ -447,7 +496,8 @@ export function weekSummary(state) {
   for (const m of state.household.members) per[m.id] = { id: m.id, name: m.name, assigned: 0, done: 0 };
   for (const t of tasks) {
     const p = (per[t.assigneeId] ||= { id: t.assigneeId, name: names[t.assigneeId] || 'Former housemate', assigned: 0, done: 0 });
-    p.assigned += t.minutes;
+    // Like Fair split, a let-go chore isn't assigned work. The goal and streak still count it (tasksTotal).
+    if (!t.letGo) p.assigned += t.minutes;
     if (t.done) p.done += t.minutes;
   }
   const done = tasks.filter((t) => t.done);
@@ -456,6 +506,7 @@ export function weekSummary(state) {
     members: Object.values(per),
     tasksDone: done.length,
     tasksTotal: tasks.length,
+    tasksLetGo: tasks.filter((t) => t.letGo).length,
     minutesDone: done.reduce((s, t) => s + t.minutes, 0),
     minutesTotal: tasks.reduce((s, t) => s + t.minutes, 0),
   };
@@ -475,16 +526,77 @@ export function rollover(state, todayIso) {
   const summary = weekSummary(state);
   const history = summary.tasksTotal > 0 ? [summary, ...state.history].slice(0, HISTORY_LIMIT) : state.history;
   const skipped = daysBetween(state.week.start, current) / 7 - 1;
-  let streakNow = isGoodWeek(summary) ? state.streak.current + 1 : 0;
+  const days = 7 - (state.week.firstDay || 0);
+  // A one- or two-day first week neither adds to nor resets the streak.
+  const short = days <= SHORT_WEEK_DAYS;
+  const good = isGoodWeek(summary);
+  let streakNow = short ? state.streak.current : good ? state.streak.current + 1 : 0;
   if (skipped > 0) streakNow = 0;
+  const why = skipped > 0 ? 'skipped' : short ? 'short' : good ? 'kept' : 'reset';
   const streak = { current: streakNow, best: Math.max(state.streak.best, streakNow), lastWeek: summary.weekStart, skippedWeeks: skipped };
+  const { recap: _old, ...rest } = state;
+  const recap = summary.tasksTotal > 0 ? makeRecap(state, summary, { forWeek: current, why, streak: streakNow, skipped, days }) : null;
   return {
-    ...state,
+    ...rest,
     history,
     streak,
     week: { start: current, tasks: buildWeekTasks(state.household.chores, current) },
     undo: [],
+    ...(recap ? { recap } : {}),
   };
+}
+
+// ---------- Monday recap ----------
+export const SHORT_WEEK_DAYS = 2;
+// Every unfinished chore is stored (one per chore, so never more than the household holds); the card shows carryable chores first and folds the rest.
+export const RECAP_MAX = MAX_CHORES;
+/**
+ * One card for the closing week: what got done, the streak line, and every unfinished non-daily chore
+ * (biggest first, up to RECAP_MAX). Let-go chores were already dealt with and aren't listed.
+ * Nothing carries over unless someone picks it (carryOver).
+ */
+function makeRecap(state, summary, info) {
+  const chores = new Map(state.household.chores.map((c) => [c.id, c]));
+  const byChore = new Map();
+  for (const t of state.week.tasks) {
+    const c = chores.get(t.choreId);
+    if (t.done || t.letGo || !c || c.timesPerWeek >= 7 || byChore.has(t.choreId)) continue;
+    byChore.set(t.choreId, { choreId: t.choreId, assigneeId: t.assigneeId, minutes: t.minutes });
+  }
+  const all = [...byChore.values()].sort((a, b) => b.minutes - a.minutes || (a.choreId < b.choreId ? -1 : 1));
+  return {
+    weekStart: summary.weekStart, ...info,
+    tasksDone: summary.tasksDone, tasksTotal: summary.tasksTotal, minutesDone: summary.minutesDone,
+    missed: all.slice(0, RECAP_MAX), more: Math.max(0, all.length - RECAP_MAX),
+  };
+}
+export const recapFor = (state) => (state.recap && state.recap.forWeek === state.week.start ? state.recap : null);
+/** Can this recap item still be carried over? Not if carried already, the chore is gone, or it's already due this week. */
+export function carryStatus(state, item) {
+  if (item.carried) return 'carried';
+  if (!state.household.chores.some((c) => c.id === item.choreId)) return 'gone';
+  if (state.week.tasks.some((t) => t.choreId === item.choreId)) return 'due';
+  return 'open';
+}
+/** Carry one unfinished chore from last week into today (with Undo). Never duplicates a chore already due this week. */
+export function carryOver(state, choreId, todayIso) {
+  const r = recapFor(state);
+  const item = r && r.missed.find((x) => x.choreId === choreId);
+  if (!item || carryStatus(state, item) !== 'open') return state;
+  const chore = state.household.chores.find((c) => c.id === choreId);
+  const isMember = state.household.members.some((m) => m.id === item.assigneeId);
+  const task = { id: state.week.start + ':' + choreId + ':carry', choreId, day: todayIndex(state, todayIso), assigneeId: isMember ? item.assigneeId : chore.assigneeId, minutes: chore.minutes, done: false, swapped: false, carried: true };
+  return withUndo(state, 'Carried over', (s) => ({
+    ...s,
+    week: { ...s.week, tasks: [...s.week.tasks, task].sort(byDay) },
+    recap: { ...s.recap, missed: s.recap.missed.map((x) => (x.choreId === choreId ? { ...x, carried: true } : x)) },
+  }));
+}
+/** Close the recap card. Anything not carried over is let go. */
+export function dismissRecap(state) {
+  if (!state.recap) return state;
+  const { recap, ...rest } = state;
+  return rest;
 }
 
 // ---------- views ----------
@@ -496,5 +608,5 @@ export function tasksForDay(state, day) {
 }
 export function openEarlier(state, todayIso) {
   const d = todayIndex(state, todayIso);
-  return state.week.tasks.filter((t) => t.day < d && !t.done);
+  return state.week.tasks.filter((t) => t.day < d && !t.done && !t.letGo);
 }
