@@ -1,0 +1,633 @@
+// Chorely UI: renders screens into #app and wires events by delegation.
+import { APP_NAME, TAGLINE, COPY, SHARE_PARAM } from './config.js';
+import * as C from './core.js';
+import * as S from './store.js';
+import { CHORES as LIBRARY, PACKS, ROOMS, DEFAULT_PACK_ID } from './library.js';
+
+// ---------- helpers ----------
+const $app = document.getElementById('app');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+const params = new URLSearchParams(location.search);
+// Test hook: ?today=YYYY-MM-DD pins the calendar day (used by the browser test for rollover).
+const todayIso = () => (/^\d{4}-\d{2}-\d{2}$/.test(params.get('today') || '') ? params.get('today') : C.toIso(new Date()));
+const uid = (p) => p + Math.random().toString(36).slice(2, 9);
+const COLORS = ['#A65A3B', '#2E7458', '#6B55C4', '#2F6690', '#99466F', '#6E6420', '#2D6F73', '#8A4F2A'];
+const ROOM_ICON = { Kitchen: '🍳', Bathroom: '🛁', Living: '🛋️', Bedroom: '🛏️', Laundry: '🧺', Household: '🏠', Outdoor: '🌳', Pets: '🐾' };
+const FREQS = [[7, 'Daily'], [5, '5× a week'], [4, '4× a week'], [3, '3× a week'], [2, '2× a week'], [1, 'Weekly'], [0.5, 'Every 2 weeks'], [0.25, 'Monthly']];
+const freqLabel = (t) => (t === 7 ? 'Daily' : t === 1 ? 'Weekly' : t === 0.5 ? 'Every 2 wks' : t === 0.25 ? 'Monthly' : t + '×/wk');
+const fmtMin = (n) => Math.round(n);
+const DAY_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const fmtDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+// ---------- state ----------
+let state = S.loadState(localStorage, todayIso());
+const ui = {
+  screen: 'splash', introIdx: 0, tab: 'today', sheet: null, toast: null,
+  draft: null, lib: null, person: 'all', shareNotice: false,
+};
+const colorOf = (id) => {
+  const i = state.household.members.findIndex((m) => m.id === id);
+  const j = i >= 0 ? i : (ui.draft?.members || []).findIndex((m) => m.id === id);
+  return COLORS[(j >= 0 ? j : 0) % COLORS.length];
+};
+const memberName = (id) => state.household.members.find((m) => m.id === id)?.name || state.week.formerNames?.[id] || 'Former housemate';
+const choreOf = (id) => state.household.chores.find((c) => c.id === id);
+
+function commit(next, { toast } = {}) {
+  if (next === state) return;
+  state = next;
+  if (!S.saveState(localStorage, state)) ui.toast = { text: 'Couldn\u2019t save on this device. Storage may be full.' };
+  else if (toast) ui.toast = toast;
+  render();
+}
+function commitWithUndo(next) {
+  const label = C.lastUndoLabel(next);
+  commit(next, { toast: label && next !== state ? { text: label, undo: true } : null });
+}
+
+// ---------- drafts ----------
+function newDraft() {
+  const pack = PACKS.find((p) => p.id === DEFAULT_PACK_ID);
+  return {
+    name: '',
+    members: [{ id: 'm1', name: 'Me', share: 1 }, { id: 'm2', name: 'Person 2', share: 1 }],
+    selected: new Map((pack ? pack.choreIds : []).map((id) => [id, libChore(id)])),
+    pins: {},
+    fromShare: false,
+  };
+}
+const libChore = (id) => ({ ...LIBRARY.find((c) => c.id === id), assigneeId: null, pinned: false });
+function libState(selected, mode) {
+  return { selected, mode, q: '', room: 'All' };
+}
+
+// ---------- components ----------
+const avatar = (m, size = '') => '<span class="av ' + size + '" style="background:' + colorOf(m.id) + '" aria-hidden="true">' + esc((m.name || '?').trim().charAt(0).toUpperCase() || '?') + '</span>';
+const backBtn = (action) => '<button class="icon-btn" data-action="' + action + '" aria-label="Back"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>';
+function stepHeader(n, back) {
+  return '<div class="step-head">' + backBtn(back) + '<div class="bars" aria-hidden="true">' + [1, 2, 3].map((i) => '<i class="' + (i <= n ? 'on' : '') + '"></i>').join('') + '</div><span class="stepn">' + n + ' of 3</span></div>';
+}
+const logo = (cls = '') => '<span class="logo ' + cls + '" aria-hidden="true"><svg viewBox="0 0 64 64" width="60%" height="60%"><path d="M10 30 32 12l22 18" fill="none" stroke="#FF7A5C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 28v22a4 4 0 0 0 4 4h24a4 4 0 0 0 4-4V28" fill="#FFF1E8" stroke="#FF7A5C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M23 39.5l6.5 6.5L42 33" fill="none" stroke="#2FA37C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
+
+function fairCard(m, assigned, target, shareTotal, opts = {}) {
+  const scale = Math.max(target, assigned, 1) * 1.15;
+  const w = Math.min(100, (assigned / scale) * 100);
+  const mark = Math.min(100, (target / scale) * 100);
+  const doneW = opts.done != null ? Math.min(100, (opts.done / scale) * 100) : null;
+  const shareWord = m.share === 1 ? 'Full share' : 'Lighter share';
+  return '<div class="pc">' +
+    '<div class="pc-top">' + avatar(m) + '<div class="nm"><b>' + esc(m.name) + '</b><small>' + shareWord + ' · target ' + fmtMin(target) + ' min</small></div>' +
+    '<div class="mins">' + fmtMin(opts.done != null ? opts.done : assigned) + '<small>' + (opts.done != null ? ' of ' + fmtMin(assigned) + ' min' : ' min/wk') + '</small></div></div>' +
+    '<div class="bar" role="img" aria-label="' + esc(m.name) + ': ' + fmtMin(assigned) + ' minutes assigned, target ' + fmtMin(target) + '">' +
+    '<i class="load" style="width:' + w + '%;background:' + colorOf(m.id) + '33"></i>' +
+    (doneW != null ? '<i class="done" style="width:' + doneW + '%;background:' + colorOf(m.id) + '"></i>' : '<i class="done" style="width:' + w + '%;background:' + colorOf(m.id) + '"></i>') +
+    '<b class="mark" style="left:' + mark + '%"></b></div>' +
+    '<p class="explain">' + (m.share === 1 ? 'Full share' : 'Half share') + ': ' + fmtMin(target) + ' of the ' + fmtMin(shareTotal) + ' minutes this week.</p>' +
+    (opts.chips || '') + '</div>';
+}
+function statusCard(st) {
+  return '<div class="status ' + (st.balanced ? 'ok' : 'close') + '" role="status"><span class="st-ic" aria-hidden="true">⚖️</span><div><b>' +
+    (st.balanced ? COPY.balanced : COPY.close(st.gap)) + '</b><small>' + fmtMin(st.total) + ' min a week · the dark mark is each person\u2019s target</small></div></div>';
+}
+
+// ---------- screens ----------
+function splash() {
+  return '<section class="screen splash" aria-label="' + esc(APP_NAME) + '">' +
+    '<div class="splash-center">' + logo('big') + '<h1 class="brand">' + esc(APP_NAME) + '</h1><p class="tag">' + esc(TAGLINE) + '</p></div>' +
+    '<div class="splash-bottom"><div class="track"><i class="fill"></i></div><p>' + esc(COPY.splashStatus) + '</p></div></section>';
+}
+
+const ILLOS = ['⚖️', '🧺', '✅'];
+function intro() {
+  const slides = COPY.intro;
+  const i = ui.introIdx;
+  const s = slides[i];
+  return '<section class="screen intro">' +
+    '<div class="top-row"><span class="mini">' + logo('small') + esc(APP_NAME) + '</span><button class="link skip" data-action="to-welcome">Skip</button></div>' +
+    '<div class="illo" aria-hidden="true"><div class="illo-card"><span class="illo-ic">' + ILLOS[i] + '</span><div class="people"><i style="background:#E8825B"></i><i style="background:#2E7458"></i><i style="background:#8B7BE0"></i></div></div></div>' +
+    '<div class="intro-copy"><h1>' + esc(s.title) + '</h1><p>' + esc(s.body) + '</p></div>' +
+    '<div class="dots" role="tablist" aria-label="Intro slides">' + slides.map((_, j) => '<button class="dot ' + (j === i ? 'on' : '') + '" data-action="intro-go" data-i="' + j + '" aria-label="Slide ' + (j + 1) + '"' + (j === i ? ' aria-current="true"' : '') + '></button>').join('') + '</div>' +
+    '<div class="bottom"><button class="btn primary" data-action="intro-next">' + (i < slides.length - 1 ? 'Next' : 'Get Started') + '</button></div></section>';
+}
+
+function welcome() {
+  return '<section class="screen welcome"><div class="hero">' + logo('mid') + '<h1>' + esc(COPY.welcomeTitle) + '</h1><p>' + esc(COPY.welcomeBody) + '</p></div>' +
+    '<div class="stack">' +
+    '<button class="btn primary" data-action="start-setup">' + esc(COPY.welcomeCta) + '</button>' +
+    '<button class="btn ghost wrap" data-action="paste-share">' + esc(COPY.welcomeShare) + '</button>' +
+    '<button class="btn ghost" data-action="restore">Restore from a backup file</button>' +
+    '<p class="fine">Use first names or nicknames. Nothing leaves this phone unless you share a link or save a backup.</p>' +
+    '</div></section>';
+}
+
+function setup1() {
+  const d = ui.draft;
+  return '<section class="screen setup">' + stepHeader(1, d.replacing ? 'cancel-share' : 'to-welcome') +
+    '<div class="head"><h1>Set up your household</h1><p>Tell us who shares the chores.</p></div>' +
+    (d.fromShare ? '<p class="note">Copied from a share link. This is your own copy; it won\u2019t sync.' + (d.replacing ? ' Your current household stays saved until you tap \u201cStart my week\u201d.' : '') + '</p>' : '') +
+    (d.replacing ? '<button class="btn ghost" data-action="cancel-share">Cancel and keep my household</button>' : '') +
+    '<label class="lbl" for="home-name">Home name</label>' +
+    '<div class="field"><span aria-hidden="true">🏠</span><input id="home-name" data-field="home-name" maxlength="30" placeholder="Our home" value="' + esc(d.name) + '" autocomplete="off"></div>' +
+    '<div class="count-card"><div><b>How many people split chores?</b><small class="q">You can change this later</small></div>' +
+    '<div class="stepper"><button class="sq" data-action="people-minus" aria-label="Fewer people"' + (d.members.length <= C.MIN_MEMBERS ? ' disabled' : '') + '>−</button>' +
+    '<span class="n" aria-live="polite" data-testid="people-count">' + d.members.length + '</span>' +
+    '<button class="sq plus" data-action="people-plus" aria-label="More people"' + (d.members.length >= C.MAX_MEMBERS ? ' disabled' : '') + '>+</button></div></div>' +
+    '<div class="lbl row"><span>People &amp; share</span><span>Half = lighter load</span></div>' +
+    '<div class="people-list">' + d.members.map((m, i) =>
+      '<div class="person">' + avatar(m) + '<label class="sr" for="pn-' + i + '">Name of person ' + (i + 1) + '</label><input id="pn-' + i + '" class="pname" data-field="member-name" data-i="' + i + '" maxlength="24" value="' + esc(m.name) + '" autocomplete="off">' +
+      seg('share-' + i, m.share, i) + '</div>').join('') + '</div>' +
+    '<div class="bottom sticky"><button class="btn primary" data-action="setup-next1">Continue</button></div></section>';
+}
+const seg = (name, share, i) => '<div class="seg" role="radiogroup" aria-label="Share">' +
+  '<button role="radio" aria-checked="' + (share === 1) + '" class="' + (share === 1 ? 'on' : '') + '" data-action="set-share" data-i="' + i + '" data-share="1">Full</button>' +
+  '<button role="radio" aria-checked="' + (share === 0.5) + '" class="' + (share === 0.5 ? 'on' : '') + '" data-action="set-share" data-i="' + i + '" data-share="0.5">Half</button></div>';
+
+function libraryGrid() {
+  const L = ui.lib;
+  const q = L.q.trim().toLowerCase();
+  const custom = [...L.selected.values()].filter((c) => !LIBRARY.some((x) => x.id === c.id));
+  const all = [...custom, ...LIBRARY.map((c) => L.selected.get(c.id) || c)];
+  const list = all.filter((c) => (L.room === 'All' || c.room === L.room) && (!q || c.name.toLowerCase().includes(q) || c.room.toLowerCase().includes(q)));
+  const tiles = list.map((c) => {
+    const on = L.selected.has(c.id);
+    return '<div class="tile ' + (on ? 'on' : '') + '"><button class="tile-main" data-action="toggle-chore" data-id="' + esc(c.id) + '" aria-pressed="' + on + '">' +
+      '<span class="tic" aria-hidden="true">' + esc(c.icon) + '</span><span class="tx"><b>' + esc(c.name) + '</b><span class="meta"><span class="pill">' + fmtMin(c.minutes) + ' min</span><span class="pill f">' + freqLabel(c.timesPerWeek) + '</span></span></span></button>' +
+      (on ? '<button class="edit" data-action="edit-chore" data-id="' + esc(c.id) + '" aria-label="Edit minutes for ' + esc(c.name) + '">✎</button>' : '') + '</div>';
+  }).join('');
+  return tiles + '<button class="tile add" data-action="add-custom"><span class="tic" aria-hidden="true">+</span><span class="tx"><b>Add your own</b><span class="meta small">Name · min · how often</span></span></button>' +
+    (list.length ? '' : '<p class="empty">No chores match. Try another word, or add your own.</p>');
+}
+function libraryTotals() {
+  const chosen = [...ui.lib.selected.values()];
+  const total = C.totalWeeklyMinutes(chosen);
+  const people = ui.lib.mode === 'setup' ? ui.draft.members : state.household.members;
+  const shares = people.reduce((s, m) => s + m.share, 0) || 1;
+  return '<b>' + chosen.length + ' chore' + (chosen.length === 1 ? '' : 's') + ' selected</b><small>' + fmtMin(total) + ' min a week · about ' + fmtMin(total / shares) + ' per full share</small>';
+}
+function library() {
+  const L = ui.lib;
+  const setup = L.mode === 'setup';
+  const packs = PACKS.map((p) => {
+    const on = p.choreIds.length && p.choreIds.every((id) => L.selected.has(id));
+    return '<button class="pack ' + (on ? 'on' : '') + '" data-action="toggle-pack" data-id="' + esc(p.id) + '" aria-pressed="' + on + '"><b>' + esc(p.name) + '</b><small>' + p.choreIds.length + ' chores</small></button>';
+  }).join('');
+  return '<section class="screen library">' + (setup ? stepHeader(2, 'back-setup1') : '<div class="step-head">' + backBtn('close-library') + '<span class="stepn">Chores</span></div>') +
+    '<div class="head"><h1>' + (setup ? 'Pick your chores' : 'Your chores') + '</h1><p>Tap to add from the library, or start with a pack.</p></div>' +
+    '<div class="search"><span aria-hidden="true">🔍</span><label class="sr" for="lib-q">Search chores</label><input id="lib-q" type="search" data-field="lib-q" placeholder="Search chores" value="' + esc(L.q) + '" autocomplete="off"></div>' +
+    '<div class="chips" role="group" aria-label="Filter by room">' + ['All', ...ROOMS].map((r) => '<button class="chip ' + (L.room === r ? 'on' : '') + '" data-action="room" data-room="' + esc(r) + '" aria-pressed="' + (L.room === r) + '">' + (r === 'All' ? '' : (ROOM_ICON[r] || '') + ' ') + esc(r) + '</button>').join('') + '</div>' +
+    '<p class="lbl">Starter packs</p><div class="packs">' + packs + '</div>' +
+    '<div class="grid" id="lib-grid">' + libraryGrid() + '</div>' +
+    '<div class="bottom sticky"><div class="next-bar"><div class="tot" id="lib-tot" aria-live="polite">' + libraryTotals() + '</div><button class="btn small" data-action="' + (setup ? 'setup-next2' : 'save-library') + '"' + (L.selected.size ? '' : ' disabled') + '>' + (setup ? 'Next →' : 'Save') + '</button></div></div></section>';
+}
+
+// Draft chores carry manual picks (pins) and, for a share-link copy, the sender's owners.
+function draftChores() {
+  const d = ui.draft;
+  const owners = d.owners || {};
+  return [...d.selected.values()].map((c) => ({ ...c, assigneeId: d.pins[c.id] || owners[c.id] || null, pinned: !!d.pins[c.id] }));
+}
+function draftSplit() {
+  return C.splitChores(ui.draft.members, draftChores(), { keepAssigned: true });
+}
+function chipsFor(chores, memberId, action) {
+  return '<div class="cchips">' + chores.filter((c) => c.assigneeId === memberId).sort((a, b) => C.weeklyMinutes(b) - C.weeklyMinutes(a))
+    .map((c) => '<button class="cchip" data-action="' + action + '" data-id="' + esc(c.id) + '">' + esc(c.icon) + ' ' + esc(c.name) + ' · ' + freqLabel(c.timesPerWeek).toLowerCase() + (c.pinned ? ' 📌' : '') + '</button>').join('') + '</div>';
+}
+function setup3() {
+  const d = ui.draft;
+  const chores = draftSplit();
+  const st = C.balanceStatus(d.members, chores);
+  return '<section class="screen split">' + stepHeader(3, 'back-setup2') +
+    '<div class="head"><h1>Here\u2019s your fair split</h1><p>Balanced by minutes and each person\u2019s share. Tap a chore to move it.</p></div>' +
+    statusCard(st) +
+    d.members.map((m) => fairCard(m, st.loads[m.id], st.targets[m.id], st.total, { chips: chipsFor(chores, m.id, 'draft-move') })).join('') +
+    (Object.keys(d.pins).length || Object.keys(d.owners || {}).length ? '<button class="btn ghost" data-action="draft-balance">Balance the week</button>' : '') +
+    '<p class="fine">Weeks start on Monday.</p>' +
+    '<div class="bottom sticky"><button class="btn primary" data-action="start-week">Start my week</button></div></section>';
+}
+
+// ---------- home tabs ----------
+function taskRow(t, { showDay = false } = {}) {
+  const c = choreOf(t.choreId);
+  if (!c) return '';
+  const m = { id: t.assigneeId, name: memberName(t.assigneeId) };
+  return '<li class="task ' + (t.done ? 'done' : '') + '">' +
+    '<button class="check" data-action="toggle-task" data-id="' + esc(t.id) + '" role="checkbox" aria-checked="' + t.done + '" aria-label="' + esc(c.name) + ', ' + esc(m.name) + '"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>' +
+    '<button class="task-main" data-action="task-sheet" data-id="' + esc(t.id) + '"><span class="tic" aria-hidden="true">' + esc(c.icon) + '</span><span class="tx"><b>' + esc(c.name) + '</b><small>' + (showDay ? DAY_NAMES_SAFE(t.day) + ' · ' : '') + t.minutes + ' min' + (t.swapped ? ' · swapped' : '') + '</small></span>' + avatar(m, 'sm') + '</button></li>';
+}
+const DAY_NAMES_SAFE = (d) => C.DAY_NAMES[d];
+function personChips() {
+  if (state.household.members.length < 2) return '';
+  return '<div class="chips" role="group" aria-label="Show chores for">' + [{ id: 'all', name: 'Everyone' }, ...state.household.members].map((m) =>
+    '<button class="chip ' + (ui.person === m.id ? 'on' : '') + '" data-action="person" data-id="' + esc(m.id) + '" aria-pressed="' + (ui.person === m.id) + '">' + esc(m.name) + '</button>').join('') + '</div>';
+}
+const forPerson = (tasks) => (ui.person === 'all' ? tasks : tasks.filter((t) => t.assigneeId === ui.person));
+function streakPill() {
+  const s = state.streak;
+  return '<span class="streak" title="Household streak">' + (s.current > 0 ? '🔥 ' + s.current + '-week household streak' : '🌱 New streak this week') + '</span>';
+}
+function weekProgress() {
+  const tasks = state.week.tasks;
+  const done = tasks.filter((t) => t.done).length;
+  const need = Math.ceil(tasks.length * C.GOOD_WEEK_RATE);
+  const pct = tasks.length ? Math.round((done / tasks.length) * 100) : 0;
+  return '<div class="progress-card"><div class="pg-top"><b>This week together</b><span>' + done + ' of ' + tasks.length + ' done</span></div>' +
+    '<div class="bar"><i class="done" style="width:' + pct + '%;background:var(--sage)"></i></div>' +
+    '<small>' + (done >= need ? 'Streak kept! Everything else is a bonus.' : 'Finish ' + need + ' together to keep the streak going.') + '</small></div>';
+}
+function todayTab() {
+  const d = C.todayIndex(state, todayIso());
+  const today = forPerson(C.tasksForDay(state, d));
+  const earlier = forPerson(C.openEarlier(state, todayIso()));
+  const open = today.filter((t) => !t.done).length;
+  return '<div class="tab-body"><div class="today-head"><h1>' + DAY_LONG[d] + '</h1><p>' + (today.length ? (open ? open + ' left today · ' + today.filter((t) => !t.done).reduce((s, t) => s + t.minutes, 0) + ' min' : 'All done for today 🎉') : 'Nothing due today.') + '</p></div>' +
+    personChips() +
+    '<ul class="tasks" aria-label="Today\u2019s chores">' + today.map((t) => taskRow(t)).join('') + '</ul>' +
+    (earlier.length ? '<h2 class="sec">Still open from earlier this week</h2><ul class="tasks">' + earlier.map((t) => taskRow(t, { showDay: true })).join('') + '</ul>' : '') +
+    weekProgress() + '</div>';
+}
+function weekTab() {
+  const d = C.todayIndex(state, todayIso());
+  let html = '<div class="tab-body"><div class="today-head"><h1>This week</h1><p>' + fmtDate(state.week.start) + ' – ' + fmtDate(C.addDays(state.week.start, 6)) + '</p></div>' + personChips() + weekProgress();
+  for (let i = 0; i < 7; i++) {
+    const tasks = forPerson(C.tasksForDay(state, i));
+    html += '<section class="day ' + (i === d ? 'is-today' : '') + '"><h2 class="sec">' + DAY_LONG[i] + (i === d ? ' · today' : '') + '<span>' + tasks.reduce((s, t) => s + t.minutes, 0) + ' min</span></h2>' +
+      (tasks.length ? '<ul class="tasks compact">' + tasks.map((t) => taskRow(t)).join('') + '</ul>' : '<p class="empty">Nothing planned.</p>') + '</section>';
+  }
+  return html + '</div>';
+}
+function splitTab() {
+  const { members, chores } = state.household;
+  const st = C.balanceStatus(members, chores);
+  const wl = C.weekLoads(state);
+  // Only current members' tasks count; a removed member's finished tasks are nobody else's minutes.
+  const weekTotal = members.reduce((s, m) => s + wl[m.id].assigned, 0);
+  const shareSum = members.reduce((s, m) => s + m.share, 0) || 1;
+  return '<div class="tab-body"><div class="today-head"><h1>Fair split</h1><p>Minutes done against each person\u2019s target this week.</p></div>' + statusCard(st) +
+    members.map((m) => fairCard(m, wl[m.id].assigned, (weekTotal * m.share) / shareSum, weekTotal, { done: wl[m.id].done, chips: chipsFor(chores, m.id, 'chore-move') })).join('') +
+    '<div class="row-btns"><button class="btn ghost" data-action="balance">Balance the week</button><button class="btn ghost" data-action="open-library">Edit chores</button></div>' +
+    '<p class="fine">Tap a chore to move it to someone else for every week. To trade just once, tap it in Today or Week.</p></div>';
+}
+function moreTab() {
+  const item = (action, ic, label, sub = '', cls = '') => '<li><button class="more-item ' + cls + '" data-action="' + action + '"><span aria-hidden="true">' + ic + '</span><span><b>' + label + '</b>' + (sub ? '<small>' + sub + '</small>' : '') + '</span></button></li>';
+  return '<div class="tab-body"><div class="today-head"><h1>More</h1></div><ul class="more">' +
+    item('open-people', '👥', 'Household & people', 'Names, shares, add or remove') +
+    item('open-library', '🧹', 'Chores', 'Add, remove or change minutes') +
+    item('open-history', '📅', 'Past weeks', state.history.length + ' saved') +
+    item('share', '🔗', 'Share a copy of this setup', 'A link that copies it once. Not live sync.') +
+    item('paste-share', '📋', 'Paste a share link') +
+    item('backup', '💾', 'Save a backup file') +
+    item('restore', '📂', 'Restore from a backup file') +
+    item('about', 'ℹ️', 'About & privacy') +
+    item('delete-all', '🗑️', 'Delete all data', 'Removes everything from this device', 'danger') +
+    '</ul></div>';
+}
+function home() {
+  const tabs = [['today', 'Today', '☀️'], ['week', 'Week', '🗓️'], ['split', 'Fair split', '⚖️'], ['more', 'More', '⋯']];
+  const body = { today: todayTab, week: weekTab, split: splitTab, more: moreTab }[ui.tab]();
+  return '<section class="screen home"><header class="home-head"><span class="mini">' + logo('small') + '<span class="hname">' + esc(state.household.name || 'Our home') + '</span></span>' + streakPill() + '</header>' +
+    '<main id="main">' + body + '</main>' +
+    '<nav class="tabbar" aria-label="Main">' + tabs.map(([id, label, ic]) => '<button data-action="tab" data-tab="' + id + '" class="' + (ui.tab === id ? 'on' : '') + '"' + (ui.tab === id ? ' aria-current="page"' : '') + '><span aria-hidden="true">' + ic + '</span>' + label + '</button>').join('') + '</nav></section>';
+}
+
+function people() {
+  const ms = state.household.members;
+  return '<section class="screen setup"><div class="step-head">' + backBtn('close-sub') + '<span class="stepn">Household</span></div>' +
+    '<div class="head"><h1>Household &amp; people</h1><p>First names or nicknames only.</p></div>' +
+    '<label class="lbl" for="hh-name">Home name</label><div class="field"><span aria-hidden="true">🏠</span><input id="hh-name" data-field="hh-name" maxlength="30" value="' + esc(state.household.name) + '" placeholder="Our home"></div>' +
+    '<div class="lbl row"><span>People &amp; share</span><span>' + ms.length + ' of ' + C.MAX_MEMBERS + '</span></div><div class="people-list">' +
+    ms.map((m, i) => '<div class="person">' + avatar(m) + '<label class="sr" for="mn-' + i + '">Name</label><input id="mn-' + i + '" class="pname" data-field="live-member-name" data-id="' + esc(m.id) + '" maxlength="24" value="' + esc(m.name) + '">' +
+      seg('ls-' + i, m.share, i).replace(/set-share/g, 'live-share') + (ms.length > 1 ? '<button class="icon-btn sm" data-action="remove-member" data-id="' + esc(m.id) + '" aria-label="Remove ' + esc(m.name) + '">✕</button>' : '') + '</div>').join('') + '</div>' +
+    (ms.length < C.MAX_MEMBERS ? '<button class="btn ghost" data-action="add-member">+ Add a person</button>' : '') + '</section>';
+}
+function historyScreen() {
+  const h = state.history;
+  return '<section class="screen setup"><div class="step-head">' + backBtn('close-sub') + '</div>' +
+    '<div class="head"><h1>Past weeks</h1><p>Best household streak: ' + state.streak.best + ' week' + (state.streak.best === 1 ? '' : 's') + '.</p></div>' +
+    (h.length ? h.map((e) => '<details class="hist"><summary><b>Week of ' + fmtDate(e.weekStart) + '</b><span>' + e.tasksDone + ' of ' + e.tasksTotal + ' done</span></summary><ul>' +
+      e.members.map((m) => '<li><span>' + esc(m.name) + '</span><span>' + fmtMin(m.done) + ' of ' + fmtMin(m.assigned) + ' min</span></li>').join('') + '</ul></details>').join('')
+      : '<p class="empty">Your first week will show up here after it ends.</p>') + '</section>';
+}
+
+// ---------- sheets ----------
+function sheetHtml() {
+  const s = ui.sheet;
+  if (!s) return '';
+  let inner = '';
+  if (s.kind === 'confirm') {
+    inner = '<h2 id="sheet-title">' + esc(s.title) + '</h2><p>' + esc(s.body) + '</p><div class="stack"><button class="btn ' + (s.danger ? 'danger' : 'primary') + '" data-action="confirm-yes">' + esc(s.yes) + '</button><button class="btn ghost" data-action="close-sheet">Cancel</button></div>';
+  } else if (s.kind === 'info') {
+    inner = '<h2 id="sheet-title">' + esc(s.title) + '</h2>' + s.html + '<div class="stack"><button class="btn ghost" data-action="close-sheet">Close</button></div>';
+  } else if (s.kind === 'chore') {
+    const c = s.chore;
+    inner = '<h2 id="sheet-title">' + (s.isNew ? 'Add your own chore' : 'Edit ' + esc(c.name)) + '</h2>' +
+      (s.isNew ? '<label class="lbl" for="cf-name">Name</label><input id="cf-name" class="input" maxlength="40" value="' + esc(c.name) + '" placeholder="e.g. Water plants">' +
+        '<label class="lbl" for="cf-room">Room</label><select id="cf-room" class="input">' + ROOMS.map((r) => '<option' + (r === c.room ? ' selected' : '') + '>' + esc(r) + '</option>').join('') + '</select>' : '') +
+      '<label class="lbl" for="cf-min">Minutes each time</label><input id="cf-min" class="input" type="number" inputmode="numeric" min="1" max="600" value="' + c.minutes + '">' +
+      '<label class="lbl" for="cf-freq">How often</label><select id="cf-freq" class="input">' + FREQS.map(([v, l]) => '<option value="' + v + '"' + (v === c.timesPerWeek ? ' selected' : '') + '>' + l + '</option>').join('') +
+      (FREQS.some(([v]) => v === c.timesPerWeek) ? '' : '<option value="' + c.timesPerWeek + '" selected>' + freqLabel(c.timesPerWeek) + '</option>') + '</select>' +
+      '<p class="err" id="cf-err" role="alert"></p><div class="stack"><button class="btn primary" data-action="save-chore">' + (s.isNew ? 'Add chore' : 'Save') + '</button><button class="btn ghost" data-action="close-sheet">Cancel</button></div>';
+  } else if (s.kind === 'move') {
+    // s.choreId, s.scope: 'draft' | 'live'
+    const members = s.scope === 'draft' ? ui.draft.members : state.household.members;
+    const chores = s.scope === 'draft' ? draftSplit() : state.household.chores;
+    const c = chores.find((x) => x.id === s.choreId);
+    const before = C.loads(members, chores);
+    inner = '<h2 id="sheet-title">Move ' + esc(c.icon + ' ' + c.name) + '</h2><p>Every week. Weekly totals after the move:</p><div class="choices">' +
+      members.map((m) => {
+        const after = C.loads(members, chores.map((x) => (x.id === c.id ? { ...x, assigneeId: m.id } : x)));
+        return '<button class="choice ' + (c.assigneeId === m.id ? 'on' : '') + '" data-action="move-to" data-id="' + esc(m.id) + '">' + avatar(m, 'sm') + '<b>' + esc(m.name) + '</b><span>' +
+          members.map((o) => esc(o.name) + ' ' + fmtMin(before[o.id]) + '→' + fmtMin(after[o.id])).filter((_, j) => members[j].id === m.id || members[j].id === c.assigneeId).join(' · ') + ' min</span></button>';
+      }).join('') + '</div><div class="stack"><button class="btn ghost" data-action="close-sheet">Cancel</button></div>';
+  } else if (s.kind === 'task') {
+    const t = state.week.tasks.find((x) => x.id === s.taskId);
+    const c = t && choreOf(t.choreId);
+    if (!t || !c) { ui.sheet = null; return ''; }
+    const wl = C.weekLoads(state);
+    const isMember = state.household.members.some((m) => m.id === t.assigneeId);
+    const others = isMember ? state.household.members.filter((m) => m.id !== t.assigneeId) : [];
+    const trade = !isMember ? [] : state.week.tasks.filter((x) => !x.done && x.assigneeId !== t.assigneeId && x.id !== t.id && state.household.members.some((m) => m.id === x.assigneeId));
+    inner = '<h2 id="sheet-title">' + esc(c.icon + ' ' + c.name) + '</h2><p>' + DAY_LONG[t.day] + ' · ' + t.minutes + ' min · ' + esc(memberName(t.assigneeId)) + '</p>' +
+      '<div class="stack"><button class="btn ' + (t.done ? 'ghost' : 'primary') + '" data-action="toggle-task" data-id="' + esc(t.id) + '" data-close="1">' + (t.done ? 'Mark not done' : 'Check off') + '</button></div>' +
+      (others.length ? '<p class="lbl">Hand it over this week</p><div class="choices">' + others.map((m) =>
+        '<button class="choice" data-action="hand-over" data-id="' + esc(m.id) + '">' + avatar(m, 'sm') + '<b>' + esc(m.name) + '</b><span>' + esc(memberName(t.assigneeId)) + ' ' + wl[t.assigneeId].assigned + '→' + (wl[t.assigneeId].assigned - t.minutes) + ' · ' + esc(m.name) + ' ' + wl[m.id].assigned + '→' + (wl[m.id].assigned + t.minutes) + ' min</span></button>').join('') + '</div>' : '') +
+      (trade.length ? '<details class="trade"><summary>Or trade for one of theirs</summary><div class="choices">' + trade.slice(0, 40).map((x) => {
+        const xc = choreOf(x.choreId);
+        const a = t.assigneeId, b = x.assigneeId;
+        return '<button class="choice" data-action="trade" data-id="' + esc(x.id) + '"><span class="tic sm" aria-hidden="true">' + esc(xc.icon) + '</span><b>' + esc(xc.name) + ' (' + C.DAY_NAMES[x.day] + ')</b><span>' + esc(memberName(a)) + ' ' + wl[a].assigned + '→' + (wl[a].assigned - t.minutes + x.minutes) + ' · ' + esc(memberName(b)) + ' ' + wl[b].assigned + '→' + (wl[b].assigned - x.minutes + t.minutes) + ' min</span></button>';
+      }).join('') + '</div></details>' : '') +
+      '<div class="stack"><button class="btn ghost" data-action="chore-move" data-id="' + esc(c.id) + '">Move this chore for every week</button><button class="btn ghost" data-action="close-sheet">Close</button></div>';
+  } else if (s.kind === 'share') {
+    inner = '<h2 id="sheet-title">Share a copy of this setup</h2><p class="warn">' + esc(COPY.shareWarning) + '</p>' +
+      '<label class="lbl" for="share-link">Link</label><textarea id="share-link" class="input" rows="3" readonly>' + esc(s.link) + '</textarea>' +
+      '<p class="ok" id="share-msg" role="status"></p><div class="stack"><button class="btn primary" data-action="copy-share">Copy link</button><button class="btn ghost" data-action="close-sheet">Close</button></div>';
+  } else if (s.kind === 'paste') {
+    inner = '<h2 id="sheet-title">Paste a share link</h2><p>This makes your own copy of someone\u2019s setup: home name, first names and chores. It doesn\u2019t sync.</p>' +
+      '<label class="lbl" for="paste-in">Share link</label><textarea id="paste-in" class="input" rows="3" placeholder="https://…#share=…"></textarea><p class="err" id="paste-err" role="alert"></p>' +
+      '<div class="stack"><button class="btn primary" data-action="use-share">Use this setup</button><button class="btn ghost" data-action="close-sheet">Cancel</button></div>';
+  }
+  return '<div class="scrim" data-action="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">' + inner + '</div>';
+}
+
+// ---------- render ----------
+function render() {
+  const screens = { splash, intro, welcome, setup1, library, setup3, home, people, history: historyScreen };
+  const toast = ui.toast && !ui.sheet ? '<div class="toast" role="status"><span>' + esc(ui.toast.text) + '</span>' + (ui.toast.undo ? '<button data-action="undo">Undo</button>' : '') + '</div>' : '';
+  const active = document.activeElement && document.activeElement.id;
+  $app.innerHTML = screens[ui.screen]() + sheetHtml() + toast;
+  document.title = APP_NAME;
+  if (ui.sheet && !ui.sheet.focused) {
+    ui.sheet.focused = true;
+    const f = $app.querySelector('.sheet input, .sheet textarea, .sheet button');
+    if (f) f.focus();
+  } else if (active) {
+    const el = document.getElementById(active);
+    if (el) el.focus();
+  }
+  if (ui.toast) {
+    clearTimeout(render.t);
+    const t = ui.toast;
+    render.t = setTimeout(() => { if (ui.toast === t) { ui.toast = null; $app.querySelector('.toast')?.remove(); } }, t.undo ? 6000 : 3500);
+  }
+}
+const go = (screen) => { ui.screen = screen; ui.sheet = null; render(); window.scrollTo(0, 0); };
+
+// ---------- actions ----------
+const actions = {
+  'intro-next': () => (ui.introIdx < COPY.intro.length - 1 ? (ui.introIdx++, render()) : go('welcome')),
+  'intro-go': (el) => { ui.introIdx = +el.dataset.i; render(); },
+  'to-welcome': () => go('welcome'),
+  'start-setup': () => { ui.draft = ui.draft || newDraft(); go('setup1'); },
+  'people-plus': () => { const d = ui.draft; if (d.members.length < C.MAX_MEMBERS) { const n = d.members.length + 1; d.members.push({ id: nextMemberId(d.members), name: 'Person ' + n, share: 1 }); render(); } },
+  'people-minus': () => { if (ui.draft.members.length > C.MIN_MEMBERS) { const gone = ui.draft.members.pop(); for (const k in ui.draft.pins) if (ui.draft.pins[k] === gone.id) delete ui.draft.pins[k]; render(); } },
+  'set-share': (el) => { ui.draft.members[+el.dataset.i].share = +el.dataset.share; render(); },
+  'setup-next1': () => {
+    const d = ui.draft;
+    d.members.forEach((m, i) => { m.name = S.cleanText(m.name, 24) || (i === 0 ? 'Me' : 'Person ' + (i + 1)); });
+    ui.lib = libState(d.selected, 'setup');
+    go('library');
+  },
+  'back-setup1': () => go('setup1'),
+  'back-setup2': () => { ui.lib = libState(ui.draft.selected, 'setup'); go('library'); },
+  'toggle-chore': (el) => {
+    const id = el.dataset.id;
+    const sel = ui.lib.selected;
+    if (sel.has(id)) sel.delete(id);
+    else sel.set(id, libChore(id));
+    render();
+  },
+  'toggle-pack': (el) => {
+    const p = PACKS.find((x) => x.id === el.dataset.id);
+    const sel = ui.lib.selected;
+    const all = p.choreIds.every((id) => sel.has(id));
+    for (const id of p.choreIds) all ? sel.delete(id) : sel.has(id) || sel.set(id, libChore(id));
+    render();
+  },
+  room: (el) => { ui.lib.room = el.dataset.room; render(); },
+  'edit-chore': (el) => { ui.sheet = { kind: 'chore', chore: { ...ui.lib.selected.get(el.dataset.id) } }; render(); },
+  'add-custom': () => { ui.sheet = { kind: 'chore', isNew: true, chore: { id: '', name: S.cleanText(ui.lib.q, 40), room: ui.lib.room === 'All' ? 'Household' : ui.lib.room, icon: '✨', minutes: 10, timesPerWeek: 1 } }; render(); },
+  'save-chore': () => {
+    const s = ui.sheet;
+    const minutes = Math.round(+document.getElementById('cf-min').value);
+    const timesPerWeek = +document.getElementById('cf-freq').value;
+    const err = document.getElementById('cf-err');
+    let name = s.chore.name;
+    if (s.isNew) name = S.cleanText(document.getElementById('cf-name').value, 40);
+    if (!name) return (err.textContent = 'Give the chore a name.');
+    if (!(minutes >= 1 && minutes <= 600)) return (err.textContent = 'Minutes must be between 1 and 600.');
+    const room = s.isNew ? document.getElementById('cf-room').value : s.chore.room;
+    const id = s.isNew ? uid('custom-') : s.chore.id;
+    ui.lib.selected.set(id, { ...s.chore, id, name, room, minutes, timesPerWeek, assigneeId: s.chore.assigneeId ?? null, pinned: !!s.chore.pinned });
+    ui.sheet = null;
+    render();
+  },
+  'setup-next2': () => { if (ui.lib.selected.size) go('setup3'); },
+  'draft-move': (el) => { ui.sheet = { kind: 'move', scope: 'draft', choreId: el.dataset.id }; render(); },
+  'chore-move': (el) => { ui.sheet = { kind: 'move', scope: 'live', choreId: el.dataset.id }; render(); },
+  'move-to': (el) => {
+    const s = ui.sheet;
+    ui.sheet = null;
+    if (s.scope === 'draft') { ui.draft.pins[s.choreId] = el.dataset.id; render(); }
+    else commitWithUndo(C.reassignChore(state, s.choreId, el.dataset.id));
+  },
+  'draft-balance': () => { ui.draft.pins = {}; ui.draft.owners = {}; render(); },
+  'cancel-share': () => { ui.draft = null; ui.lib = null; ui.tab = 'today'; ui.toast = { text: 'Kept your household.' }; go('home'); },
+  'start-week': () => {
+    const d = ui.draft;
+    const chores = draftChores();
+    const next = C.startHousehold(C.emptyState(todayIso()), { name: S.cleanText(d.name, 30), members: d.members.map((m) => ({ ...m })), chores }, todayIso());
+    ui.draft = null; ui.lib = null; ui.tab = 'today'; ui.screen = 'home';
+    commit(next, { toast: { text: COPY.freshWeek } });
+  },
+  tab: (el) => { ui.tab = el.dataset.tab; ui.toast = null; render(); window.scrollTo(0, 0); },
+  person: (el) => { ui.person = el.dataset.id; render(); },
+  'toggle-task': (el) => { if (el.dataset.close) ui.sheet = null; commitWithUndo(C.toggleTask(state, el.dataset.id)); },
+  'task-sheet': (el) => { ui.sheet = { kind: 'task', taskId: el.dataset.id }; render(); },
+  'hand-over': (el) => { const id = ui.sheet.taskId; ui.sheet = null; commitWithUndo(C.handOverTask(state, id, el.dataset.id)); },
+  trade: (el) => { const id = ui.sheet.taskId; ui.sheet = null; commitWithUndo(C.swapTasks(state, id, el.dataset.id)); },
+  undo: () => { ui.toast = null; commit(C.undo(state), { toast: { text: 'Undone' } }); },
+  balance: () => commitWithUndo(C.rebalance(state, { clearPins: true })),
+  'open-library': () => { ui.lib = libState(new Map(state.household.chores.map((c) => [c.id, { ...c }])), 'manage'); go('library'); },
+  'close-library': () => { ui.lib = null; go('home'); },
+  'save-library': () => {
+    const chores = [...ui.lib.selected.values()];
+    ui.lib = null; ui.screen = 'home';
+    commitWithUndo(C.setChores(state, chores, 'Chores saved'));
+  },
+  'open-people': () => go('people'),
+  'open-history': () => go('history'),
+  'close-sub': () => { ui.tab = 'more'; go('home'); },
+  'live-share': (el) => {
+    const m = state.household.members[+el.dataset.i];
+    commitWithUndo(C.updateMembers(state, state.household.members.map((x) => (x.id === m.id ? { ...x, share: +el.dataset.share } : x)), 'Share changed'));
+  },
+  'add-member': () => {
+    const ms = state.household.members;
+    commitWithUndo(C.addMember(state, { id: nextMemberId(ms), name: 'Person ' + (ms.length + 1), share: 1 }));
+  },
+  'remove-member': (el) => {
+    const m = state.household.members.find((x) => x.id === el.dataset.id);
+    confirmSheet('Remove ' + m.name + '?', 'Their chores move to the others and the split is rebalanced. Past weeks keep their name.', 'Remove', () => commitWithUndo(C.removeMember(state, m.id)), true);
+  },
+  share: () => { ui.sheet = { kind: 'share', link: S.shareLink(state, location.href) }; render(); },
+  'copy-share': async () => {
+    const msg = document.getElementById('share-msg');
+    const box = document.getElementById('share-link');
+    try { await navigator.clipboard.writeText(ui.sheet.link); msg.textContent = 'Copied. Paste it in a message to your housemates.'; }
+    catch { box.select(); msg.textContent = 'Select the link above and copy it.'; }
+  },
+  'paste-share': () => { ui.sheet = { kind: 'paste' }; render(); },
+  'use-share': () => {
+    const r = S.parseShare(document.getElementById('paste-in').value);
+    if (r.error) return (document.getElementById('paste-err').textContent = r.error);
+    applyShare(r.setup);
+  },
+  backup: () => {
+    const blob = new Blob([S.backupText(state)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = APP_NAME.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-backup-' + todayIso() + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    ui.toast = { text: 'Backup saved to your downloads.' }; render();
+  },
+  restore: () => document.getElementById('restore-file').click(),
+  about: () => {
+    ui.sheet = { kind: 'info', title: 'About ' + APP_NAME, html: '<p>' + esc(COPY.welcomeBody) + '</p><p>Everything is free. There are no accounts, no tracking, and no servers: your household lives only on this device. Use first names or nicknames.</p><p>On iPhone, a Home Screen app keeps its data separate from Safari. To move a household, save a backup or share a link and open it in the other one.</p>' };
+    render();
+  },
+  'delete-all': () => confirmSheet('Delete all data?', 'This removes your household, chores and past weeks from this device. Save a backup first if you might want them back.', 'Delete everything', () => {
+    S.clearState(localStorage);
+    state = C.emptyState(todayIso());
+    ui.draft = null; ui.tab = 'today';
+    go('welcome');
+  }, true),
+  'confirm-yes': () => { const fn = ui.sheet.onYes; ui.sheet = null; fn(); render(); },
+  'close-sheet': () => { ui.sheet = null; render(); },
+};
+function nextMemberId(ms) {
+  // Never reuse a removed member's id: their finished tasks this week still point at it.
+  const taken = new Set([...ms.map((m) => m.id), ...Object.keys(state.week.formerNames || {})]);
+  let n = ms.length + 1;
+  while (taken.has('m' + n)) n++;
+  return 'm' + n;
+}
+function confirmSheet(title, body, yes, onYes, danger = false) {
+  ui.sheet = { kind: 'confirm', title, body, yes, onYes, danger };
+  render();
+}
+function applyShare(setup) {
+  const doIt = () => {
+    // The saved household is left alone; "Start my week" replaces it, and Cancel goes back to it.
+    ui.draft = {
+      name: setup.name, members: setup.members,
+      selected: new Map(setup.chores.map((c) => [c.id, { ...c, assigneeId: null, pinned: false }])),
+      pins: Object.fromEntries(setup.chores.filter((c) => c.pinned).map((c) => [c.id, c.assigneeId])),
+      owners: Object.fromEntries(setup.chores.filter((c) => !c.pinned && c.assigneeId).map((c) => [c.id, c.assigneeId])),
+      fromShare: true, replacing: state.phase === 'ready',
+    };
+    go('setup1');
+  };
+  ui.sheet = null;
+  if (state.phase === 'ready') confirmSheet('Replace your household?', 'This share link has a different setup. You can review it first. Your household stays saved until you tap \u201cStart my week\u201d, which replaces its chores and past weeks on this device.', 'Use the copy', doIt);
+  else doIt();
+}
+
+// ---------- events ----------
+$app.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el || el.disabled) return;
+  const fn = actions[el.dataset.action];
+  if (fn) { e.preventDefault(); fn(el); }
+});
+$app.addEventListener('input', (e) => {
+  const el = e.target;
+  switch (el.dataset.field) {
+    case 'home-name': ui.draft.name = el.value; break;
+    case 'member-name': ui.draft.members[+el.dataset.i].name = el.value; break;
+    case 'lib-q':
+      ui.lib.q = el.value;
+      document.getElementById('lib-grid').innerHTML = libraryGrid();
+      break;
+  }
+});
+$app.addEventListener('change', (e) => {
+  const el = e.target;
+  if (el.dataset.field === 'hh-name') commit({ ...state, household: { ...state.household, name: S.cleanText(el.value, 30) } }, { toast: { text: 'Saved' } });
+  if (el.dataset.field === 'live-member-name') {
+    const name = S.cleanText(el.value, 24);
+    if (!name) return render();
+    commitWithUndo(C.updateMembers(state, state.household.members.map((m) => (m.id === el.dataset.id ? { ...m, name } : m)), 'Name changed'));
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && ui.sheet) { ui.sheet = null; render(); }
+});
+
+const fileInput = document.getElementById('restore-file');
+fileInput.addEventListener('change', async () => {
+  const f = fileInput.files[0];
+  fileInput.value = '';
+  if (!f) return;
+  const r = S.parseBackup(await f.text(), todayIso());
+  if (r.error) { ui.toast = { text: r.error }; return render(); }
+  const doIt = () => { state = C.rollover(r.state, todayIso()); S.saveState(localStorage, state); ui.tab = 'today'; ui.toast = { text: 'Backup restored.' }; go('home'); };
+  if (state.phase === 'ready') confirmSheet('Restore this backup?', 'It replaces the household on this device.', 'Restore', doIt, true);
+  else doIt();
+});
+
+// ---------- rollover on load and on return ----------
+function checkRollover() {
+  if (state.phase !== 'ready') return;
+  const next = C.rollover(state, todayIso());
+  if (next !== state) {
+    const s = next.streak;
+    commit(next, { toast: { text: s.current > 0 ? COPY.freshWeek + ' ' + s.current + '-week streak.' : COPY.freshWeek } });
+  }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkRollover(); });
+window.addEventListener('pageshow', checkRollover);
+
+// ---------- boot ----------
+function boot() {
+  render();
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  setTimeout(() => {
+    checkRollover();
+    const shareMatch = location.hash.match(new RegExp('[#&]' + SHARE_PARAM + '='));
+    if (shareMatch) {
+      const r = S.parseShare(location.hash);
+      history.replaceState(null, '', location.pathname + location.search);
+      ui.screen = state.phase === 'ready' ? 'home' : 'welcome';
+      if (r.error) { ui.toast = { text: r.error }; render(); }
+      else applyShare(r.setup);
+      return;
+    }
+    go(state.phase === 'ready' ? 'home' : 'intro');
+  }, reduce ? 200 : 1100);
+}
+boot();
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:' && !params.has('nosw')) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}

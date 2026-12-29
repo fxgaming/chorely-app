@@ -1,0 +1,203 @@
+// Persistence and validation at the boundary: localStorage, backup files, share links.
+import { STORAGE_KEY, SHARE_PARAM, APP_NAME } from './config.js';
+import { MAX_MEMBERS, MIN_MEMBERS, weekStartOf, emptyState, splitChores, buildWeekTasks } from './core.js';
+
+const NAME_MAX = 24;
+const CHORE_NAME_MAX = 40;
+const MAX_CHORES = 200;
+
+export function cleanText(s, max) {
+  if (typeof s !== 'string') return '';
+  return s.replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+const isNum = (n, lo, hi) => typeof n === 'number' && Number.isFinite(n) && n >= lo && n <= hi;
+const isIso = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+const isId = (s) => typeof s === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(s);
+const isTaskId = (s) => typeof s === 'string' && /^[A-Za-z0-9_:.-]{1,160}$/.test(s);
+const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+function dedupeById(list) {
+  const seen = new Set();
+  return list.filter((x) => (seen.has(x.id) ? false : (seen.add(x.id), true)));
+}
+
+export function validMember(m) {
+  if (!m || !isId(m.id)) return null;
+  const name = cleanText(m.name, NAME_MAX);
+  if (!name || (m.share !== 1 && m.share !== 0.5)) return null;
+  return { id: m.id, name, share: m.share };
+}
+
+export function validChore(c, memberIds) {
+  if (!c || !isId(c.id)) return null;
+  const name = cleanText(c.name, CHORE_NAME_MAX);
+  if (!name || !isNum(c.minutes, 1, 600) || !isNum(c.timesPerWeek, 0.25, 14)) return null;
+  const assigneeId = memberIds.has(c.assigneeId) ? c.assigneeId : null;
+  return {
+    id: c.id, name,
+    room: cleanText(c.room, 20) || 'Household',
+    icon: cleanText(c.icon, 8) || '\u2728',
+    minutes: Math.round(c.minutes),
+    timesPerWeek: c.timesPerWeek,
+    assigneeId,
+    pinned: !!c.pinned && !!assigneeId,
+  };
+}
+
+/** Validate a whole state from storage or a backup. Returns a clean state or null. */
+export function validateState(raw, todayIso) {
+  if (!raw || typeof raw !== 'object' || raw.version !== 1) return null;
+  const h = raw.household || {};
+  const members = (Array.isArray(h.members) ? h.members : []).map(validMember).filter(Boolean).slice(0, MAX_MEMBERS);
+  const ids = new Set(members.map((m) => m.id));
+  if (ids.size !== members.length) return null;
+  const chores = dedupeById((Array.isArray(h.chores) ? h.chores : []).map((c) => validChore(c, ids)).filter(Boolean)).slice(0, MAX_CHORES);
+  const phase = raw.phase === 'ready' && members.length >= MIN_MEMBERS ? 'ready' : 'onboarding';
+  const base = emptyState(todayIso);
+  if (phase !== 'ready') return base;
+  const choreIds = new Set(chores.map((c) => c.id));
+  const w = isObj(raw.week) ? raw.week : {};
+  const start = isIso(w.start) && weekStartOf(w.start) === w.start ? w.start : weekStartOf(todayIso);
+  // Keep stored owners; only place chores whose owner is missing (a reload must not re-split).
+  const split = splitChores(members, chores, { keepAssigned: true });
+  const byChore = new Map(split.map((c) => [c.id, c.assigneeId]));
+  const formerNames = {};
+  if (isObj(w.formerNames)) for (const [k, v] of Object.entries(w.formerNames)) if (isId(k) && !ids.has(k) && cleanText(v, NAME_MAX)) formerNames[k] = cleanText(v, NAME_MAX);
+  let tasks = (Array.isArray(w.tasks) ? w.tasks : [])
+    .filter((t) => isObj(t) && isTaskId(t.id) && choreIds.has(t.choreId) && isNum(t.day, 0, 6) && Number.isInteger(t.day) && isNum(t.minutes, 1, 600))
+    .map((t) => {
+      const done = !!t.done;
+      // A removed member keeps credit for what they finished; their open tasks go to the chore's owner.
+      const keep = ids.has(t.assigneeId) || (done && Object.hasOwn(formerNames, t.assigneeId));
+      return { id: t.id, choreId: t.choreId, day: t.day, assigneeId: keep ? t.assigneeId : byChore.get(t.choreId), minutes: t.minutes, done, swapped: !!t.swapped && keep };
+    });
+  tasks = dedupeById(tasks);
+  if (!Array.isArray(w.tasks)) tasks = buildWeekTasks(split, start);
+  const history = (Array.isArray(raw.history) ? raw.history : []).filter((e) => isObj(e) && isIso(e.weekStart)).slice(0, 52).map((e) => ({
+    weekStart: e.weekStart,
+    members: (Array.isArray(e.members) ? e.members : []).filter(isObj).slice(0, 16).map((m) => ({ id: String(m.id).slice(0, 64), name: cleanText(m.name, NAME_MAX), assigned: +m.assigned || 0, done: +m.done || 0 })),
+    tasksDone: +e.tasksDone || 0, tasksTotal: +e.tasksTotal || 0, minutesDone: +e.minutesDone || 0, minutesTotal: +e.minutesTotal || 0,
+  }));
+  const s = raw.streak || {};
+  return {
+    ...base,
+    phase,
+    household: { name: cleanText(h.name, 30), members, chores: split },
+    week: { start, tasks, formerNames },
+    history,
+    streak: {
+      current: isNum(s.current, 0, 1e4) ? Math.floor(s.current) : 0,
+      best: isNum(s.best, 0, 1e4) ? Math.floor(s.best) : 0,
+      ...(isIso(s.lastWeek) ? { lastWeek: s.lastWeek } : {}),
+      ...(isNum(s.skippedWeeks, 0, 1e4) ? { skippedWeeks: Math.floor(s.skippedWeeks) } : {}),
+    },
+  };
+}
+
+// ---------- localStorage ----------
+export function loadState(storage, todayIso) {
+  try {
+    const text = storage.getItem(STORAGE_KEY);
+    if (!text) return emptyState(todayIso);
+    return validateState(JSON.parse(text), todayIso) || emptyState(todayIso);
+  } catch {
+    return emptyState(todayIso);
+  }
+}
+export function saveState(storage, state) {
+  const { undo, ...rest } = state;
+  try {
+    storage.setItem(STORAGE_KEY, JSON.stringify(rest));
+    return true;
+  } catch {
+    return false;
+  }
+}
+export function clearState(storage) {
+  storage.removeItem(STORAGE_KEY);
+}
+
+// ---------- backup ----------
+export function backupText(state) {
+  const { undo, ...rest } = state;
+  return JSON.stringify({ app: APP_NAME, kind: 'backup', savedAt: new Date().toISOString(), state: rest }, null, 1);
+}
+export function parseBackup(text, todayIso) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { error: 'That file isn\u2019t a backup we can read.' };
+  }
+  let state = null;
+  try {
+    state = validateState(data && data.kind === 'backup' ? data.state : data, todayIso);
+  } catch {
+    return { error: 'That file isn\u2019t a backup we can read.' };
+  }
+  if (!state || state.phase !== 'ready') return { error: 'That file doesn\u2019t contain a household.' };
+  return { state };
+}
+
+// ---------- share link (setup only, in the URL fragment) ----------
+function toB64Url(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function fromB64Url(s) {
+  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/'));
+  return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+}
+
+export function setupPayload(state) {
+  const { members, chores, name } = state.household;
+  const idx = new Map(members.map((m, i) => [m.id, i]));
+  return {
+    v: 1,
+    n: name,
+    m: members.map((m) => [m.name, m.share]),
+    // [id, name, room, icon, minutes, timesPerWeek, pinnedTo (-1 if not pinned), owner] so the copy matches the sender's split.
+    c: chores.map((c) => [c.id, c.name, c.room, c.icon, c.minutes, c.timesPerWeek, c.pinned ? idx.get(c.assigneeId) : -1, idx.has(c.assigneeId) ? idx.get(c.assigneeId) : -1]),
+  };
+}
+
+export function shareLink(state, baseUrl) {
+  const url = new URL(baseUrl);
+  url.search = '';
+  url.hash = SHARE_PARAM + '=' + toB64Url(JSON.stringify(setupPayload(state)));
+  return url.toString();
+}
+
+/** Accepts a full link, a bare fragment, or the encoded part. Returns { setup } or { error }. */
+export function parseShare(input) {
+  if (typeof input !== 'string' || input.length > 20000) return { error: 'That link is too long.' };
+  const m = input.trim().match(new RegExp('(?:^|[#&])' + SHARE_PARAM + '=([A-Za-z0-9_-]+)'));
+  const code = m ? m[1] : /^[A-Za-z0-9_-]{8,}$/.test(input.trim()) ? input.trim() : null;
+  if (!code) return { error: 'That doesn\u2019t look like a share link.' };
+  let p;
+  try {
+    p = JSON.parse(fromB64Url(code));
+  } catch {
+    return { error: 'That share link is damaged or incomplete.' };
+  }
+  if (!p || p.v !== 1 || !Array.isArray(p.m) || !Array.isArray(p.c)) return { error: 'That share link is damaged or incomplete.' };
+  const members = p.m.slice(0, MAX_MEMBERS).map((x, i) => validMember({ id: 'm' + (i + 1), name: Array.isArray(x) ? x[0] : '', share: Array.isArray(x) ? x[1] : 0 }));
+  if (!members.length || members.some((x) => !x)) return { error: 'That share link has no valid people.' };
+  const ids = new Set(members.map((x) => x.id));
+  const seen = new Set();
+  const chores = [];
+  for (const x of p.c.slice(0, MAX_CHORES)) {
+    if (!Array.isArray(x)) continue;
+    const [id, name, room, icon, minutes, timesPerWeek, pin, owner] = x;
+    const idxOk = (n) => Number.isInteger(n) && n >= 0 && n < members.length;
+    const pinned = idxOk(pin);
+    const assigneeId = pinned ? members[pin].id : idxOk(owner) ? members[owner].id : null;
+    const c = validChore({ id, name, room, icon, minutes, timesPerWeek, assigneeId, pinned }, ids);
+    if (c && !seen.has(c.id)) {
+      seen.add(c.id);
+      chores.push(c);
+    }
+  }
+  return { setup: { name: cleanText(p.n, 30), members, chores } };
+}
