@@ -1,8 +1,14 @@
 // Offline cache for the app shell. Bump CACHE when app files change.
+// BEGIN GENERATED CHORE ICONS (scripts/import-chore-icons.mjs)
+const CHORE_ICONS = ["./chore-icons/bins-to-curb.svg","./chore-icons/brush-pets.svg","./chore-icons/change-sheets.svg","./chore-icons/clean-baseboards.svg","./chore-icons/clean-bathroom-sink.svg","./chore-icons/clean-microwave.svg","./chore-icons/clean-mirror.svg","./chore-icons/clean-oven.svg","./chore-icons/clean-sink.svg","./chore-icons/clean-washer.svg","./chore-icons/clean-windows.svg","./chore-icons/clear-fridge.svg","./chore-icons/cook-dinner.svg","./chore-icons/custom-chore.svg","./chore-icons/declutter-closet.svg","./chore-icons/dust-surfaces.svg","./chore-icons/feed-pets.svg","./chore-icons/grocery-shopping.svg","./chore-icons/iron-clothes.svg","./chore-icons/laundry-fold.svg","./chore-icons/make-bed.svg","./chore-icons/meal-prep.svg","./chore-icons/mop-bathroom.svg","./chore-icons/mop-floors.svg","./chore-icons/mow-lawn.svg","./chore-icons/pay-bills.svg","./chore-icons/pull-weeds.svg","./chore-icons/put-away-laundry.svg","./chore-icons/rake-leaves.svg","./chore-icons/replace-air-filter.svg","./chore-icons/restock-bathroom.svg","./chore-icons/scoop-litter.svg","./chore-icons/scrub-shower.svg","./chore-icons/scrub-toilet.svg","./chore-icons/set-table.svg","./chore-icons/sort-mail.svg","./chore-icons/swap-towels.svg","./chore-icons/sweep-porch.svg","./chore-icons/take-out-recycling.svg","./chore-icons/take-out-trash.svg","./chore-icons/tidy-bedroom.svg","./chore-icons/tidy-entryway.svg","./chore-icons/tidy-living-room.svg","./chore-icons/unload-dishwasher.svg","./chore-icons/vacuum-floors.svg","./chore-icons/walk-dog.svg","./chore-icons/wash-bedding.svg","./chore-icons/wash-dishes.svg","./chore-icons/wash-pet-bowls.svg","./chore-icons/water-garden.svg","./chore-icons/water-plants.svg","./chore-icons/weekly-reset.svg","./chore-icons/wipe-counters.svg","./chore-icons/wipe-fridge.svg","./chore-icons/wipe-stovetop.svg","./chore-icons/wipe-switches.svg"];
+// END GENERATED CHORE ICONS
+// BEGIN GENERATED INTRO ART (scripts/import-intro-art.mjs)
+const INTRO_ART = ["./intro/intro-split.svg","./intro/intro-library.svg","./intro/intro-checkoff.svg"];
+// END GENERATED INTRO ART
 const PREFIX = 'chorely-';
-const CACHE = PREFIX + 'v2';
+const CACHE = PREFIX + 'v6';
 const FILES = ['./', './index.html', './styles.css', './ui.js', './core.js', './store.js', './library.js', './config.js', './manifest.webmanifest',
-  './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/maskable-512.png'];
+  './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/maskable-512.png', './chore-icon-ids.js', ...CHORE_ICONS, ...INTRO_ART];
 const scope = () => self.registration.scope;
 const OWN = () => new Set(FILES.map((f) => new URL(f, scope()).href));
 

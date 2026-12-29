@@ -16,6 +16,8 @@ const ROOM_ICON = { Kitchen: '🍳', Bathroom: '🛁', Living: '🛋️', Bedroo
 const FREQS = [[7, 'Daily'], [5, '5× a week'], [4, '4× a week'], [3, '3× a week'], [2, '2× a week'], [1, 'Weekly'], [0.5, 'Every 2 weeks'], [0.25, 'Monthly']];
 const freqLabel = (t) => (t === 7 ? 'Daily' : t === 1 ? 'Weekly' : t === 0.5 ? 'Every 2 wks' : t === 0.25 ? 'Monthly' : t + '×/wk');
 const fmtMin = (n) => Math.round(n);
+// Chore icons: relative path, id resolved only from the generated known list (S.iconFor).
+const choreIcon = (c, cls = '') => '<img class="cimg ' + cls + '" src="chore-icons/' + S.iconFor(c.id) + '.svg" alt="" width="48" height="48" decoding="async">';
 const DAY_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const fmtDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
@@ -50,7 +52,7 @@ function newDraft() {
   const pack = PACKS.find((p) => p.id === DEFAULT_PACK_ID);
   return {
     name: '',
-    members: [{ id: 'm1', name: 'Me', share: 1 }, { id: 'm2', name: 'Person 2', share: 1 }],
+    members: [{ id: 'm1', name: '', share: 1 }, { id: 'm2', name: '', share: 1 }],
     selected: new Map((pack ? pack.choreIds : []).map((id) => [id, libChore(id)])),
     pins: {},
     fromShare: false,
@@ -62,7 +64,17 @@ function libState(selected, mode) {
 }
 
 // ---------- components ----------
-const avatar = (m, size = '') => '<span class="av ' + size + '" style="background:' + colorOf(m.id) + '" aria-hidden="true">' + esc((m.name || '?').trim().charAt(0).toUpperCase() || '?') + '</span>';
+// Avatar text: the name's initial; an unnamed or default "Person N" member shows their number, so defaults never look alike.
+const memberNo = (id) => {
+  const i = state.household.members.findIndex((m) => m.id === id);
+  return (i >= 0 ? i : (ui.draft?.members || []).findIndex((m) => m.id === id)) + 1 || 1;
+};
+const avatarText = (m) => {
+  const n = (m.name || '').trim();
+  const d = /^Person (\d+)$/.exec(n);
+  return d ? d[1] : n ? n.charAt(0).toUpperCase() : String(memberNo(m.id));
+};
+const avatar = (m, size = '') => '<span class="av ' + size + '" style="background:' + colorOf(m.id) + '" aria-hidden="true">' + esc(avatarText(m)) + '</span>';
 const backBtn = (action) => '<button class="icon-btn" data-action="' + action + '" aria-label="Back"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>';
 function stepHeader(n, back) {
   return '<div class="step-head">' + backBtn(back) + '<div class="bars" aria-hidden="true">' + [1, 2, 3].map((i) => '<i class="' + (i <= n ? 'on' : '') + '"></i>').join('') + '</div><span class="stepn">' + n + ' of 3</span></div>';
@@ -74,7 +86,7 @@ function fairCard(m, assigned, target, shareTotal, opts = {}) {
   const w = Math.min(100, (assigned / scale) * 100);
   const mark = Math.min(100, (target / scale) * 100);
   const doneW = opts.done != null ? Math.min(100, (opts.done / scale) * 100) : null;
-  const shareWord = m.share === 1 ? 'Full share' : 'Lighter share';
+  const shareWord = m.share === 1 ? 'Full share' : 'Half share';
   return '<div class="pc">' +
     '<div class="pc-top">' + avatar(m) + '<div class="nm"><b>' + esc(m.name) + '</b><small>' + shareWord + ' · target ' + fmtMin(target) + ' min</small></div>' +
     '<div class="mins">' + fmtMin(opts.done != null ? opts.done : assigned) + '<small>' + (opts.done != null ? ' of ' + fmtMin(assigned) + ' min' : ' min/wk') + '</small></div></div>' +
@@ -82,9 +94,10 @@ function fairCard(m, assigned, target, shareTotal, opts = {}) {
     '<i class="load" style="width:' + w + '%;background:' + colorOf(m.id) + '33"></i>' +
     (doneW != null ? '<i class="done" style="width:' + doneW + '%;background:' + colorOf(m.id) + '"></i>' : '<i class="done" style="width:' + w + '%;background:' + colorOf(m.id) + '"></i>') +
     '<b class="mark" style="left:' + mark + '%"></b></div>' +
-    '<p class="explain">' + (m.share === 1 ? 'Full share' : 'Half share') + ': ' + fmtMin(target) + ' of the ' + fmtMin(shareTotal) + ' minutes this week.</p>' +
     (opts.chips || '') + '</div>';
 }
+// One line of move/trade math: the receiver's new total against their target.
+const totalLine = (total, target, when, lower = false) => (lower ? 'would have ' : 'Would have ') + fmtMin(total) + ' min ' + when + ' · target ' + fmtMin(target);
 function statusCard(st) {
   return '<div class="status ' + (st.balanced ? 'ok' : 'close') + '" role="status"><span class="st-ic" aria-hidden="true">⚖️</span><div><b>' +
     (st.balanced ? COPY.balanced : COPY.close(st.gap)) + '</b><small>' + fmtMin(st.total) + ' min a week · the dark mark is each person\u2019s target</small></div></div>';
@@ -97,17 +110,75 @@ function splash() {
     '<div class="splash-bottom"><div class="track"><i class="fill"></i></div><p>' + esc(COPY.splashStatus) + '</p></div></section>';
 }
 
-const ILLOS = ['⚖️', '🧺', '✅'];
+// Intro art, in COPY.intro order (split, library, check-off). Files come from scripts/import-intro-art.mjs.
+export const INTRO_ART = ['intro/intro-split.svg', 'intro/intro-library.svg', 'intro/intro-checkoff.svg'];
+// Slides live in a horizontal scroll-snap track (native swipe). Top row, dots and button sit outside the
+// track, so they never move between cards. Changing cards updates only that chrome (introChrome), not the track.
 function intro() {
   const slides = COPY.intro;
   const i = ui.introIdx;
-  const s = slides[i];
   return '<section class="screen intro">' +
-    '<div class="top-row"><span class="mini">' + logo('small') + esc(APP_NAME) + '</span><button class="link skip" data-action="to-welcome">Skip</button></div>' +
-    '<div class="illo" aria-hidden="true"><div class="illo-card"><span class="illo-ic">' + ILLOS[i] + '</span><div class="people"><i style="background:#E8825B"></i><i style="background:#2E7458"></i><i style="background:#8B7BE0"></i></div></div></div>' +
-    '<div class="intro-copy"><h1>' + esc(s.title) + '</h1><p>' + esc(s.body) + '</p></div>' +
-    '<div class="dots" role="tablist" aria-label="Intro slides">' + slides.map((_, j) => '<button class="dot ' + (j === i ? 'on' : '') + '" data-action="intro-go" data-i="' + j + '" aria-label="Slide ' + (j + 1) + '"' + (j === i ? ' aria-current="true"' : '') + '></button>').join('') + '</div>' +
-    '<div class="bottom"><button class="btn primary" data-action="intro-next">' + (i < slides.length - 1 ? 'Next' : 'Get Started') + '</button></div></section>';
+    '<div class="top-row"><span class="mini">' + logo('small') + esc(APP_NAME) + '</span><span class="top-actions">' +
+      '<button class="link now" data-action="start-setup">Get started now</button>' +
+      '<button class="link skip" data-action="to-welcome">Skip</button></span></div>' +
+    '<div class="intro-track" id="intro-track" tabindex="0" role="region" aria-roledescription="carousel" aria-label="Introduction, use arrow keys or swipe">' +
+      slides.map((s, j) => '<div class="intro-slide" role="group" aria-roledescription="slide" aria-label="' + (j + 1) + ' of ' + slides.length + '" data-i="' + j + '">' +
+        '<div class="intro-art"><img src="' + INTRO_ART[j] + '" alt="" width="300" height="300" decoding="async"></div>' +
+        '<div class="intro-copy"><h2>' + esc(s.title) + '</h2><p>' + esc(s.body) + '</p></div></div>').join('') +
+    '</div>' +
+    '<div class="dots" aria-label="Intro slides">' + slides.map((_, j) => '<button class="dot" data-action="intro-go" data-i="' + j + '" aria-label="Slide ' + (j + 1) + '"></button>').join('') + '</div>' +
+    '<div class="bottom"><button class="btn primary" id="intro-next" data-action="intro-next">Next</button></div></section>';
+}
+// Sync everything that depends on the current card, without touching the track's scroll position.
+function introChrome() {
+  const i = ui.introIdx;
+  const last = i === COPY.intro.length - 1;
+  $app.querySelectorAll('.intro .dot').forEach((d, j) => { d.classList.toggle('on', j === i); d.toggleAttribute('aria-current', j === i); });
+  $app.querySelectorAll('.intro-slide').forEach((s, j) => { s.toggleAttribute('inert', j !== i); s.setAttribute('aria-hidden', j === i ? 'false' : 'true'); });
+  // Hidden top-row buttons keep their space (visibility) and leave the tab order and accessibility tree (inert).
+  const show = (el, on) => { if (el) { el.classList.toggle('gone', !on); el.toggleAttribute('inert', !on); el.setAttribute('aria-hidden', on ? 'false' : 'true'); } };
+  show($app.querySelector('.intro .now'), i === 0);
+  show($app.querySelector('.intro .skip'), !last);
+  const next = document.getElementById('intro-next');
+  if (next) next.textContent = last ? 'Get Started' : 'Next';
+}
+// While a Next/dot/arrow scroll animates, ignore the cards it passes on the way (introGo.target).
+function introGo(i, smooth = true) {
+  const track = document.getElementById('intro-track');
+  ui.introIdx = Math.max(0, Math.min(COPY.intro.length - 1, i));
+  introGo.target = ui.introIdx;
+  clearTimeout(introGo.t);
+  introGo.t = setTimeout(() => { introGo.target = null; }, 1200);
+  introChrome();
+  if (!track) return;
+  const reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  track.scrollTo({ left: ui.introIdx * track.clientWidth, behavior: smooth && !reduce ? 'smooth' : 'auto' });
+}
+// After a full render, restore the track to the current card and listen for swipes.
+function introMount() {
+  const track = document.getElementById('intro-track');
+  if (!track) return;
+  track.scrollLeft = ui.introIdx * track.clientWidth;
+  introChrome();
+  let target = null;
+  track.addEventListener('scroll', () => {
+    cancelAnimationFrame(target);
+    target = requestAnimationFrame(() => {
+      const w = track.clientWidth || 1;
+      const i = Math.round(track.scrollLeft / w);
+      if (introGo.target != null) { if (i === introGo.target && Math.abs(track.scrollLeft - i * w) < 2) introGo.target = null; return; }
+      // Only adopt the swiped-to card once the track has settled near it, so a Next tap mid-animation wins.
+      if (i !== ui.introIdx && Math.abs(track.scrollLeft - i * w) < w * 0.1) { ui.introIdx = i; introChrome(); }
+    });
+  }, { passive: true });
+  // A finger on the track takes over from any button-driven scroll.
+  track.addEventListener('touchstart', () => { introGo.target = null; }, { passive: true });
+  track.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight') { e.preventDefault(); introGo(ui.introIdx + 1); }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); introGo(ui.introIdx - 1); }
+  });
+  // If an illustration is missing, hide the broken-image box rather than showing it.
+  track.querySelectorAll('img').forEach((img) => img.addEventListener('error', () => img.classList.add('missing'), { once: true }));
 }
 
 function welcome() {
@@ -132,9 +203,9 @@ function setup1() {
     '<div class="stepper"><button class="sq" data-action="people-minus" aria-label="Fewer people"' + (d.members.length <= C.MIN_MEMBERS ? ' disabled' : '') + '>−</button>' +
     '<span class="n" aria-live="polite" data-testid="people-count">' + d.members.length + '</span>' +
     '<button class="sq plus" data-action="people-plus" aria-label="More people"' + (d.members.length >= C.MAX_MEMBERS ? ' disabled' : '') + '>+</button></div></div>' +
-    '<div class="lbl row"><span>People &amp; share</span><span>Half = lighter load</span></div>' +
+    '<div class="lbl row"><span>People &amp; share</span><span>Half share = lighter load</span></div>' +
     '<div class="people-list">' + d.members.map((m, i) =>
-      '<div class="person">' + avatar(m) + '<label class="sr" for="pn-' + i + '">Name of person ' + (i + 1) + '</label><input id="pn-' + i + '" class="pname" data-field="member-name" data-i="' + i + '" maxlength="24" value="' + esc(m.name) + '" autocomplete="off">' +
+      '<div class="person">' + avatar(m) + '<label class="sr" for="pn-' + i + '">Name of person ' + (i + 1) + '</label><input id="pn-' + i + '" class="pname" data-field="member-name" data-i="' + i + '" maxlength="24" placeholder="' + (i === 0 ? 'Add your name' : 'Add name') + '" value="' + esc(m.name) + '" autocomplete="off">' +
       seg('share-' + i, m.share, i) + '</div>').join('') + '</div>' +
     '<div class="bottom sticky"><button class="btn primary" data-action="setup-next1">Continue</button></div></section>';
 }
@@ -151,7 +222,7 @@ function libraryGrid() {
   const tiles = list.map((c) => {
     const on = L.selected.has(c.id);
     return '<div class="tile ' + (on ? 'on' : '') + '"><button class="tile-main" data-action="toggle-chore" data-id="' + esc(c.id) + '" aria-pressed="' + on + '">' +
-      '<span class="tic" aria-hidden="true">' + esc(c.icon) + '</span><span class="tx"><b>' + esc(c.name) + '</b><span class="meta"><span class="pill">' + fmtMin(c.minutes) + ' min</span><span class="pill f">' + freqLabel(c.timesPerWeek) + '</span></span></span></button>' +
+      '<span class="tic" aria-hidden="true">' + choreIcon(c) + '</span><span class="tx"><b>' + esc(c.name) + '</b><span class="meta"><span class="pill">' + fmtMin(c.minutes) + ' min</span><span class="pill f">' + freqLabel(c.timesPerWeek) + '</span></span></span></button>' +
       (on ? '<button class="edit" data-action="edit-chore" data-id="' + esc(c.id) + '" aria-label="Edit minutes for ' + esc(c.name) + '">✎</button>' : '') + '</div>';
   }).join('');
   return tiles + '<button class="tile add" data-action="add-custom"><span class="tic" aria-hidden="true">+</span><span class="tx"><b>Add your own</b><span class="meta small">Name · min · how often</span></span></button>' +
@@ -191,7 +262,7 @@ function draftSplit() {
 }
 function chipsFor(chores, memberId, action) {
   return '<div class="cchips">' + chores.filter((c) => c.assigneeId === memberId).sort((a, b) => C.weeklyMinutes(b) - C.weeklyMinutes(a))
-    .map((c) => '<button class="cchip" data-action="' + action + '" data-id="' + esc(c.id) + '">' + esc(c.icon) + ' ' + esc(c.name) + ' · ' + freqLabel(c.timesPerWeek).toLowerCase() + (c.pinned ? ' 📌' : '') + '</button>').join('') + '</div>';
+    .map((c) => '<button class="cchip" data-action="' + action + '" data-id="' + esc(c.id) + '">' + choreIcon(c, 'inline') + esc(c.name) + ' · ' + freqLabel(c.timesPerWeek).toLowerCase() + (c.pinned ? ' 📌' : '') + '</button>').join('') + '</div>';
 }
 function setup3() {
   const d = ui.draft;
@@ -213,7 +284,7 @@ function taskRow(t, { showDay = false } = {}) {
   const m = { id: t.assigneeId, name: memberName(t.assigneeId) };
   return '<li class="task ' + (t.done ? 'done' : '') + '">' +
     '<button class="check" data-action="toggle-task" data-id="' + esc(t.id) + '" role="checkbox" aria-checked="' + t.done + '" aria-label="' + esc(c.name) + ', ' + esc(m.name) + '"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>' +
-    '<button class="task-main" data-action="task-sheet" data-id="' + esc(t.id) + '"><span class="tic" aria-hidden="true">' + esc(c.icon) + '</span><span class="tx"><b>' + esc(c.name) + '</b><small>' + (showDay ? DAY_NAMES_SAFE(t.day) + ' · ' : '') + t.minutes + ' min' + (t.swapped ? ' · swapped' : '') + '</small></span>' + avatar(m, 'sm') + '</button></li>';
+    '<button class="task-main" data-action="task-sheet" data-id="' + esc(t.id) + '"><span class="tic" aria-hidden="true">' + choreIcon(c) + '</span><span class="tx"><b>' + esc(c.name) + '</b><small>' + (showDay ? DAY_NAMES_SAFE(t.day) + ' · ' : '') + t.minutes + ' min' + (t.swapped ? ' · swapped' : '') + '</small></span>' + avatar(m, 'sm') + '</button></li>';
 }
 const DAY_NAMES_SAFE = (d) => C.DAY_NAMES[d];
 function personChips() {
@@ -233,7 +304,7 @@ function weekProgress() {
   const pct = tasks.length ? Math.round((done / tasks.length) * 100) : 0;
   return '<div class="progress-card"><div class="pg-top"><b>This week together</b><span>' + done + ' of ' + tasks.length + ' done</span></div>' +
     '<div class="bar"><i class="done" style="width:' + pct + '%;background:var(--sage)"></i></div>' +
-    '<small>' + (done >= need ? 'Streak kept! Everything else is a bonus.' : 'Finish ' + need + ' together to keep the streak going.') + '</small></div>';
+    '<small>' + (!tasks.length ? 'Nothing due before Monday. Your first full week starts then.' : done >= need ? 'Streak kept! Everything else is a bonus.' : 'Finish ' + need + ' together to keep the streak going.') + '</small></div>';
 }
 function todayTab() {
   const d = C.todayIndex(state, todayIso());
@@ -252,7 +323,7 @@ function weekTab() {
   for (let i = 0; i < 7; i++) {
     const tasks = forPerson(C.tasksForDay(state, i));
     html += '<section class="day ' + (i === d ? 'is-today' : '') + '"><h2 class="sec">' + DAY_LONG[i] + (i === d ? ' · today' : '') + '<span>' + tasks.reduce((s, t) => s + t.minutes, 0) + ' min</span></h2>' +
-      (tasks.length ? '<ul class="tasks compact">' + tasks.map((t) => taskRow(t)).join('') + '</ul>' : '<p class="empty">Nothing planned.</p>') + '</section>';
+      (tasks.length ? '<ul class="tasks compact">' + tasks.map((t) => taskRow(t)).join('') + '</ul>' : '<p class="empty">' + (i < (state.week.firstDay || 0) ? 'Before you started.' : 'Nothing planned.') + '</p>') + '</section>';
   }
   return html + '</div>';
 }
@@ -296,7 +367,7 @@ function people() {
     '<div class="head"><h1>Household &amp; people</h1><p>First names or nicknames only.</p></div>' +
     '<label class="lbl" for="hh-name">Home name</label><div class="field"><span aria-hidden="true">🏠</span><input id="hh-name" data-field="hh-name" maxlength="30" value="' + esc(state.household.name) + '" placeholder="Our home"></div>' +
     '<div class="lbl row"><span>People &amp; share</span><span>' + ms.length + ' of ' + C.MAX_MEMBERS + '</span></div><div class="people-list">' +
-    ms.map((m, i) => '<div class="person">' + avatar(m) + '<label class="sr" for="mn-' + i + '">Name</label><input id="mn-' + i + '" class="pname" data-field="live-member-name" data-id="' + esc(m.id) + '" maxlength="24" value="' + esc(m.name) + '">' +
+    ms.map((m, i) => '<div class="person">' + avatar(m) + '<label class="sr" for="mn-' + i + '">Name</label><input id="mn-' + i + '" class="pname" placeholder="Add name" data-field="live-member-name" data-id="' + esc(m.id) + '" maxlength="24" value="' + esc(m.name) + '">' +
       seg('ls-' + i, m.share, i).replace(/set-share/g, 'live-share') + (ms.length > 1 ? '<button class="icon-btn sm" data-action="remove-member" data-id="' + esc(m.id) + '" aria-label="Remove ' + esc(m.name) + '">✕</button>' : '') + '</div>').join('') + '</div>' +
     (ms.length < C.MAX_MEMBERS ? '<button class="btn ghost" data-action="add-member">+ Add a person</button>' : '') + '</section>';
 }
@@ -332,29 +403,31 @@ function sheetHtml() {
     const members = s.scope === 'draft' ? ui.draft.members : state.household.members;
     const chores = s.scope === 'draft' ? draftSplit() : state.household.chores;
     const c = chores.find((x) => x.id === s.choreId);
-    const before = C.loads(members, chores);
-    inner = '<h2 id="sheet-title">Move ' + esc(c.icon + ' ' + c.name) + '</h2><p>Every week. Weekly totals after the move:</p><div class="choices">' +
-      members.map((m) => {
-        const after = C.loads(members, chores.map((x) => (x.id === c.id ? { ...x, assigneeId: m.id } : x)));
-        return '<button class="choice ' + (c.assigneeId === m.id ? 'on' : '') + '" data-action="move-to" data-id="' + esc(m.id) + '">' + avatar(m, 'sm') + '<b>' + esc(m.name) + '</b><span>' +
-          members.map((o) => esc(o.name) + ' ' + fmtMin(before[o.id]) + '→' + fmtMin(after[o.id])).filter((_, j) => members[j].id === m.id || members[j].id === c.assigneeId).join(' · ') + ' min</span></button>';
+    const byId = new Map(members.map((m) => [m.id, m]));
+    const opts = C.moveOptions(members, chores, c.id);
+    inner = '<h2 id="sheet-title" class="with-icon">' + choreIcon(c, 'head') + '<span>Move ' + esc(c.name) + '</span></h2><p>For every week. Fairest choice first.</p><div class="choices">' +
+      opts.map((o, k) => {
+        const m = byId.get(o.memberId);
+        return '<button class="choice ' + (o.current ? 'on' : '') + '" data-action="move-to" data-id="' + esc(m.id) + '">' + avatar(m, 'sm') + '<b>' + esc(m.name) + (o.current ? ' <em class="tag">Has it now</em>' : k === 0 ? ' <em class="tag best">Fairest</em>' : '') + '</b><span>' +
+          totalLine(o.total, o.target, 'a week') + '</span></button>';
       }).join('') + '</div><div class="stack"><button class="btn ghost" data-action="close-sheet">Cancel</button></div>';
   } else if (s.kind === 'task') {
     const t = state.week.tasks.find((x) => x.id === s.taskId);
     const c = t && choreOf(t.choreId);
     if (!t || !c) { ui.sheet = null; return ''; }
-    const wl = C.weekLoads(state);
     const isMember = state.household.members.some((m) => m.id === t.assigneeId);
     const others = isMember ? state.household.members.filter((m) => m.id !== t.assigneeId) : [];
-    const trade = !isMember ? [] : state.week.tasks.filter((x) => !x.done && x.assigneeId !== t.assigneeId && x.id !== t.id && state.household.members.some((m) => m.id === x.assigneeId));
-    inner = '<h2 id="sheet-title">' + esc(c.icon + ' ' + c.name) + '</h2><p>' + DAY_LONG[t.day] + ' · ' + t.minutes + ' min · ' + esc(memberName(t.assigneeId)) + '</p>' +
+    const ho = isMember ? C.handOverOptions(state, t.id) : [];
+    const trade = C.tradeOptions(state, t.id);
+    const mOf = (id) => state.household.members.find((m) => m.id === id);
+    inner = '<h2 id="sheet-title" class="with-icon">' + choreIcon(c, 'head') + '<span>' + esc(c.name) + '</span></h2><p>' + DAY_LONG[t.day] + ' · ' + t.minutes + ' min · ' + esc(memberName(t.assigneeId)) + '</p>' +
       '<div class="stack"><button class="btn ' + (t.done ? 'ghost' : 'primary') + '" data-action="toggle-task" data-id="' + esc(t.id) + '" data-close="1">' + (t.done ? 'Mark not done' : 'Check off') + '</button></div>' +
-      (others.length ? '<p class="lbl">Hand it over this week</p><div class="choices">' + others.map((m) =>
-        '<button class="choice" data-action="hand-over" data-id="' + esc(m.id) + '">' + avatar(m, 'sm') + '<b>' + esc(m.name) + '</b><span>' + esc(memberName(t.assigneeId)) + ' ' + wl[t.assigneeId].assigned + '→' + (wl[t.assigneeId].assigned - t.minutes) + ' · ' + esc(m.name) + ' ' + wl[m.id].assigned + '→' + (wl[m.id].assigned + t.minutes) + ' min</span></button>').join('') + '</div>' : '') +
-      (trade.length ? '<details class="trade"><summary>Or trade for one of theirs</summary><div class="choices">' + trade.slice(0, 40).map((x) => {
+      (others.length ? '<p class="lbl">Hand it over this week · fairest first</p><div class="choices">' + ho.map((o, k) => { const m = mOf(o.memberId);
+        return '<button class="choice" data-action="hand-over" data-id="' + esc(m.id) + '">' + avatar(m, 'sm') + '<b>' + esc(m.name) + (k === 0 ? ' <em class="tag best">Fairest</em>' : '') + '</b><span>' + totalLine(o.total, o.target, 'this week') + '</span></button>'; }).join('') + '</div>' : '') +
+      (trade.length ? '<details class="trade"><summary>Or trade for one of theirs · fairest first</summary><div class="choices">' + trade.slice(0, 40).map((o, k) => {
+        const x = state.week.tasks.find((y) => y.id === o.taskId);
         const xc = choreOf(x.choreId);
-        const a = t.assigneeId, b = x.assigneeId;
-        return '<button class="choice" data-action="trade" data-id="' + esc(x.id) + '"><span class="tic sm" aria-hidden="true">' + esc(xc.icon) + '</span><b>' + esc(xc.name) + ' (' + C.DAY_NAMES[x.day] + ')</b><span>' + esc(memberName(a)) + ' ' + wl[a].assigned + '→' + (wl[a].assigned - t.minutes + x.minutes) + ' · ' + esc(memberName(b)) + ' ' + wl[b].assigned + '→' + (wl[b].assigned - x.minutes + t.minutes) + ' min</span></button>';
+        return '<button class="choice" data-action="trade" data-id="' + esc(x.id) + '"><span class="tic sm" aria-hidden="true">' + choreIcon(xc) + '</span><b>' + esc(xc.name) + ' (' + C.DAY_NAMES[x.day] + ') · ' + esc(memberName(x.assigneeId)) + (k === 0 ? ' <em class="tag best">Fairest</em>' : '') + '</b><span>' + esc(memberName(x.assigneeId)) + ' ' + totalLine(o.total, o.target, 'this week', true) + '</span></button>';
       }).join('') + '</div></details>' : '') +
       '<div class="stack"><button class="btn ghost" data-action="chore-move" data-id="' + esc(c.id) + '">Move this chore for every week</button><button class="btn ghost" data-action="close-sheet">Close</button></div>';
   } else if (s.kind === 'share') {
@@ -376,6 +449,7 @@ function render() {
   const active = document.activeElement && document.activeElement.id;
   $app.innerHTML = screens[ui.screen]() + sheetHtml() + toast;
   document.title = APP_NAME;
+  if (ui.screen === 'intro') introMount();
   if (ui.sheet && !ui.sheet.focused) {
     ui.sheet.focused = true;
     const f = $app.querySelector('.sheet input, .sheet textarea, .sheet button');
@@ -394,11 +468,11 @@ const go = (screen) => { ui.screen = screen; ui.sheet = null; render(); window.s
 
 // ---------- actions ----------
 const actions = {
-  'intro-next': () => (ui.introIdx < COPY.intro.length - 1 ? (ui.introIdx++, render()) : go('welcome')),
-  'intro-go': (el) => { ui.introIdx = +el.dataset.i; render(); },
+  'intro-next': () => (ui.introIdx < COPY.intro.length - 1 ? introGo(ui.introIdx + 1) : go('welcome')),
+  'intro-go': (el) => introGo(+el.dataset.i),
   'to-welcome': () => go('welcome'),
   'start-setup': () => { ui.draft = ui.draft || newDraft(); go('setup1'); },
-  'people-plus': () => { const d = ui.draft; if (d.members.length < C.MAX_MEMBERS) { const n = d.members.length + 1; d.members.push({ id: nextMemberId(d.members), name: 'Person ' + n, share: 1 }); render(); } },
+  'people-plus': () => { const d = ui.draft; if (d.members.length < C.MAX_MEMBERS) { const n = d.members.length + 1; d.members.push({ id: nextMemberId(d.members), name: '', share: 1 }); render(); } },
   'people-minus': () => { if (ui.draft.members.length > C.MIN_MEMBERS) { const gone = ui.draft.members.pop(); for (const k in ui.draft.pins) if (ui.draft.pins[k] === gone.id) delete ui.draft.pins[k]; render(); } },
   'set-share': (el) => { ui.draft.members[+el.dataset.i].share = +el.dataset.share; render(); },
   'setup-next1': () => {
@@ -425,7 +499,7 @@ const actions = {
   },
   room: (el) => { ui.lib.room = el.dataset.room; render(); },
   'edit-chore': (el) => { ui.sheet = { kind: 'chore', chore: { ...ui.lib.selected.get(el.dataset.id) } }; render(); },
-  'add-custom': () => { ui.sheet = { kind: 'chore', isNew: true, chore: { id: '', name: S.cleanText(ui.lib.q, 40), room: ui.lib.room === 'All' ? 'Household' : ui.lib.room, icon: '✨', minutes: 10, timesPerWeek: 1 } }; render(); },
+  'add-custom': () => { ui.sheet = { kind: 'chore', isNew: true, chore: { id: '', name: S.cleanText(ui.lib.q, 40), room: ui.lib.room === 'All' ? 'Household' : ui.lib.room, icon: 'custom-chore', minutes: 10, timesPerWeek: 1 } }; render(); },
   'save-chore': () => {
     const s = ui.sheet;
     const minutes = Math.round(+document.getElementById('cf-min').value);
@@ -458,6 +532,7 @@ const actions = {
     const next = C.startHousehold(C.emptyState(todayIso()), { name: S.cleanText(d.name, 30), members: d.members.map((m) => ({ ...m })), chores }, todayIso());
     ui.draft = null; ui.lib = null; ui.tab = 'today'; ui.screen = 'home';
     commit(next, { toast: { text: COPY.freshWeek } });
+    window.scrollTo(0, 0);
   },
   tab: (el) => { ui.tab = el.dataset.tab; ui.toast = null; render(); window.scrollTo(0, 0); },
   person: (el) => { ui.person = el.dataset.id; render(); },

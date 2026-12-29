@@ -6,7 +6,7 @@ export const CHORES = [
   "room": "Kitchen",
   "minutes": 10,
   "timesPerWeek": 7,
-  "icon": "🍽️"
+  "icon": "wash-dishes"
  },
  {
   "id": "unload-dishwasher",
@@ -14,7 +14,7 @@ export const CHORES = [
   "room": "Kitchen",
   "minutes": 5,
   "timesPerWeek": 4,
-  "icon": "🍴"
+  "icon": "unload-dishwasher"
  },
  {
   "id": "wipe-counters",
@@ -22,7 +22,7 @@ export const CHORES = [
   "room": "Kitchen",
   "minutes": 5,
   "timesPerWeek": 7,
-  "icon": "🧽"
+  "icon": "wipe-counters"
  },
  {
   "id": "wipe-stovetop",
@@ -30,7 +30,7 @@ export const CHORES = [
   "room": "Kitchen",
   "minutes": 5,
   "timesPerWeek": 3,
-  "icon": "🍳"
+  "icon": "wipe-stovetop"
  },
  {
   "id": "clean-sink",
@@ -38,7 +38,7 @@ export const CHORES = [
   "room": "Kitchen",
   "minutes": 5,
   "timesPerWeek": 2,
-  "icon": "🚰"
+  "icon": "clean-sink"
  },
  {
   "id": "clean-microwave",
@@ -46,7 +46,7 @@ export const CHORES = [
   "room": "Kitchen",
   "minutes": 5,
   "timesPerWeek": 1,
-  "icon": "📻"
+  "icon": "clean-microwave"
  },
  {
   "id": "clear-fridge",
@@ -54,7 +54,7 @@ export const CHORES = [
   "room": "Kitchen",
   "minutes": 10,
   "timesPerWeek": 1,
-  "icon": "🥬"
+  "icon": "clear-fridge"
  },
  {
   "id": "wipe-fridge",
@@ -62,7 +62,7 @@ export const CHORES = [
   "room": "Kitchen",
   "minutes": 20,
   "timesPerWeek": 0.25,
-  "icon": "🧊"
+  "icon": "wipe-fridge"
  },
  {
   "id": "clean-oven",
@@ -70,7 +70,7 @@ export const CHORES = [
   "room": "Kitchen",
   "minutes": 30,
   "timesPerWeek": 0.25,
-  "icon": "🔥"
+  "icon": "clean-oven"
  },
  {
   "id": "cook-dinner",
@@ -78,7 +78,7 @@ export const CHORES = [
   "room": "Kitchen",
   "minutes": 30,
   "timesPerWeek": 5,
-  "icon": "🍲"
+  "icon": "cook-dinner"
  },
  {
   "id": "meal-prep",
@@ -86,7 +86,7 @@ export const CHORES = [
   "room": "Kitchen",
   "minutes": 45,
   "timesPerWeek": 1,
-  "icon": "🥗"
+  "icon": "meal-prep"
  },
  {
   "id": "set-table",
@@ -94,7 +94,7 @@ export const CHORES = [
   "room": "Kitchen",
   "minutes": 5,
   "timesPerWeek": 7,
-  "icon": "🥢"
+  "icon": "set-table"
  },
  {
   "id": "grocery-shopping",
@@ -102,7 +102,7 @@ export const CHORES = [
   "room": "Kitchen",
   "minutes": 45,
   "timesPerWeek": 1,
-  "icon": "🛒"
+  "icon": "grocery-shopping"
  },
  {
   "id": "scrub-toilet",
@@ -110,7 +110,7 @@ export const CHORES = [
   "room": "Bathroom",
   "minutes": 10,
   "timesPerWeek": 1,
-  "icon": "🚽"
+  "icon": "scrub-toilet"
  },
  {
   "id": "clean-bathroom-sink",
@@ -118,7 +118,7 @@ export const CHORES = [
   "room": "Bathroom",
   "minutes": 5,
   "timesPerWeek": 2,
-  "icon": "🪥"
+  "icon": "clean-bathroom-sink"
  },
  {
   "id": "scrub-shower",
@@ -126,7 +126,7 @@ export const CHORES = [
   "room": "Bathroom",
   "minutes": 15,
   "timesPerWeek": 1,
-  "icon": "🚿"
+  "icon": "scrub-shower"
  },
  {
   "id": "clean-mirror",
@@ -134,7 +134,7 @@ export const CHORES = [
   "room": "Bathroom",
   "minutes": 5,
   "timesPerWeek": 1,
-  "icon": "🪞"
+  "icon": "clean-mirror"
  },
  {
   "id": "mop-bathroom",
@@ -142,7 +142,7 @@ export const CHORES = [
   "room": "Bathroom",
   "minutes": 10,
   "timesPerWeek": 1,
-  "icon": "🪣"
+  "icon": "mop-bathroom"
  },
  {
   "id": "swap-towels",
@@ -150,7 +150,7 @@ export const CHORES = [
   "room": "Bathroom",
   "minutes": 5,
   "timesPerWeek": 1,
-  "icon": "🧻"
+  "icon": "swap-towels"
  },
  {
   "id": "restock-bathroom",
@@ -158,7 +158,7 @@ export const CHORES = [
   "room": "Bathroom",
   "minutes": 5,
   "timesPerWeek": 0.5,
-  "icon": "🧴"
+  "icon": "restock-bathroom"
  },
  {
   "id": "vacuum-floors",
@@ -166,7 +166,7 @@ export const CHORES = [
   "room": "Living",
   "minutes": 20,
   "timesPerWeek": 1,
-  "icon": "🧹"
+  "icon": "vacuum-floors"
  },
  {
   "id": "mop-floors",
@@ -174,7 +174,7 @@ export const CHORES = [
   "room": "Living",
   "minutes": 20,
   "timesPerWeek": 1,
-  "icon": "💦"
+  "icon": "mop-floors"
  },
  {
   "id": "dust-surfaces",
@@ -182,7 +182,7 @@ export const CHORES = [
   "room": "Living",
   "minutes": 10,
   "timesPerWeek": 1,
-  "icon": "🪶"
+  "icon": "dust-surfaces"
  },
  {
   "id": "tidy-living-room",
@@ -190,7 +190,7 @@ export const CHORES = [
   "room": "Living",
   "minutes": 10,
   "timesPerWeek": 3,
-  "icon": "🛋️"
+  "icon": "tidy-living-room"
  },
  {
   "id": "water-plants",
@@ -198,7 +198,7 @@ export const CHORES = [
   "room": "Living",
   "minutes": 5,
   "timesPerWeek": 1,
-  "icon": "🪴"
+  "icon": "water-plants"
  },
  {
   "id": "clean-windows",
@@ -206,7 +206,7 @@ export const CHORES = [
   "room": "Living",
   "minutes": 30,
   "timesPerWeek": 0.25,
-  "icon": "🪟"
+  "icon": "clean-windows"
  },
  {
   "id": "wipe-switches",
@@ -214,7 +214,7 @@ export const CHORES = [
   "room": "Living",
   "minutes": 5,
   "timesPerWeek": 0.5,
-  "icon": "💡"
+  "icon": "wipe-switches"
  },
  {
   "id": "clean-baseboards",
@@ -222,7 +222,7 @@ export const CHORES = [
   "room": "Living",
   "minutes": 20,
   "timesPerWeek": 0.25,
-  "icon": "📐"
+  "icon": "clean-baseboards"
  },
  {
   "id": "tidy-entryway",
@@ -230,7 +230,7 @@ export const CHORES = [
   "room": "Living",
   "minutes": 5,
   "timesPerWeek": 1,
-  "icon": "👟"
+  "icon": "tidy-entryway"
  },
  {
   "id": "make-bed",
@@ -238,7 +238,7 @@ export const CHORES = [
   "room": "Bedroom",
   "minutes": 3,
   "timesPerWeek": 7,
-  "icon": "🛏️"
+  "icon": "make-bed"
  },
  {
   "id": "change-sheets",
@@ -246,7 +246,7 @@ export const CHORES = [
   "room": "Bedroom",
   "minutes": 10,
   "timesPerWeek": 0.5,
-  "icon": "🛌"
+  "icon": "change-sheets"
  },
  {
   "id": "tidy-bedroom",
@@ -254,7 +254,7 @@ export const CHORES = [
   "room": "Bedroom",
   "minutes": 10,
   "timesPerWeek": 1,
-  "icon": "🧸"
+  "icon": "tidy-bedroom"
  },
  {
   "id": "declutter-closet",
@@ -262,7 +262,7 @@ export const CHORES = [
   "room": "Bedroom",
   "minutes": 30,
   "timesPerWeek": 0.25,
-  "icon": "👗"
+  "icon": "declutter-closet"
  },
  {
   "id": "laundry-fold",
@@ -270,7 +270,7 @@ export const CHORES = [
   "room": "Laundry",
   "minutes": 20,
   "timesPerWeek": 2,
-  "icon": "🧺"
+  "icon": "laundry-fold"
  },
  {
   "id": "put-away-laundry",
@@ -278,7 +278,7 @@ export const CHORES = [
   "room": "Laundry",
   "minutes": 10,
   "timesPerWeek": 2,
-  "icon": "👕"
+  "icon": "put-away-laundry"
  },
  {
   "id": "iron-clothes",
@@ -286,7 +286,7 @@ export const CHORES = [
   "room": "Laundry",
   "minutes": 15,
   "timesPerWeek": 1,
-  "icon": "👔"
+  "icon": "iron-clothes"
  },
  {
   "id": "wash-bedding",
@@ -294,7 +294,7 @@ export const CHORES = [
   "room": "Laundry",
   "minutes": 15,
   "timesPerWeek": 1,
-  "icon": "🫧"
+  "icon": "wash-bedding"
  },
  {
   "id": "clean-washer",
@@ -302,7 +302,7 @@ export const CHORES = [
   "room": "Laundry",
   "minutes": 10,
   "timesPerWeek": 0.25,
-  "icon": "⚙️"
+  "icon": "clean-washer"
  },
  {
   "id": "take-out-trash",
@@ -310,7 +310,7 @@ export const CHORES = [
   "room": "Household",
   "minutes": 5,
   "timesPerWeek": 3,
-  "icon": "🗑️"
+  "icon": "take-out-trash"
  },
  {
   "id": "take-out-recycling",
@@ -318,7 +318,7 @@ export const CHORES = [
   "room": "Household",
   "minutes": 5,
   "timesPerWeek": 1,
-  "icon": "♻️"
+  "icon": "take-out-recycling"
  },
  {
   "id": "bins-to-curb",
@@ -326,7 +326,7 @@ export const CHORES = [
   "room": "Household",
   "minutes": 5,
   "timesPerWeek": 1,
-  "icon": "🚛"
+  "icon": "bins-to-curb"
  },
  {
   "id": "weekly-reset",
@@ -334,7 +334,7 @@ export const CHORES = [
   "room": "Household",
   "minutes": 15,
   "timesPerWeek": 1,
-  "icon": "✨"
+  "icon": "weekly-reset"
  },
  {
   "id": "sort-mail",
@@ -342,7 +342,7 @@ export const CHORES = [
   "room": "Household",
   "minutes": 5,
   "timesPerWeek": 2,
-  "icon": "📬"
+  "icon": "sort-mail"
  },
  {
   "id": "pay-bills",
@@ -350,7 +350,7 @@ export const CHORES = [
   "room": "Household",
   "minutes": 15,
   "timesPerWeek": 0.25,
-  "icon": "🧾"
+  "icon": "pay-bills"
  },
  {
   "id": "replace-air-filter",
@@ -358,7 +358,7 @@ export const CHORES = [
   "room": "Household",
   "minutes": 10,
   "timesPerWeek": 0.25,
-  "icon": "🌬️"
+  "icon": "replace-air-filter"
  },
  {
   "id": "feed-pets",
@@ -366,7 +366,7 @@ export const CHORES = [
   "room": "Pets",
   "minutes": 5,
   "timesPerWeek": 7,
-  "icon": "🐾"
+  "icon": "feed-pets"
  },
  {
   "id": "walk-dog",
@@ -374,7 +374,7 @@ export const CHORES = [
   "room": "Pets",
   "minutes": 20,
   "timesPerWeek": 7,
-  "icon": "🐕"
+  "icon": "walk-dog"
  },
  {
   "id": "scoop-litter",
@@ -382,7 +382,7 @@ export const CHORES = [
   "room": "Pets",
   "minutes": 5,
   "timesPerWeek": 7,
-  "icon": "🐈"
+  "icon": "scoop-litter"
  },
  {
   "id": "wash-pet-bowls",
@@ -390,7 +390,7 @@ export const CHORES = [
   "room": "Pets",
   "minutes": 5,
   "timesPerWeek": 2,
-  "icon": "🥣"
+  "icon": "wash-pet-bowls"
  },
  {
   "id": "brush-pets",
@@ -398,7 +398,7 @@ export const CHORES = [
   "room": "Pets",
   "minutes": 10,
   "timesPerWeek": 1,
-  "icon": "🪮"
+  "icon": "brush-pets"
  },
  {
   "id": "mow-lawn",
@@ -406,7 +406,7 @@ export const CHORES = [
   "room": "Outdoor",
   "minutes": 45,
   "timesPerWeek": 1,
-  "icon": "🌱"
+  "icon": "mow-lawn"
  },
  {
   "id": "water-garden",
@@ -414,7 +414,7 @@ export const CHORES = [
   "room": "Outdoor",
   "minutes": 10,
   "timesPerWeek": 2,
-  "icon": "💧"
+  "icon": "water-garden"
  },
  {
   "id": "pull-weeds",
@@ -422,7 +422,7 @@ export const CHORES = [
   "room": "Outdoor",
   "minutes": 20,
   "timesPerWeek": 0.5,
-  "icon": "🌿"
+  "icon": "pull-weeds"
  },
  {
   "id": "sweep-porch",
@@ -430,7 +430,7 @@ export const CHORES = [
   "room": "Outdoor",
   "minutes": 10,
   "timesPerWeek": 1,
-  "icon": "🏡"
+  "icon": "sweep-porch"
  },
  {
   "id": "rake-leaves",
@@ -438,7 +438,7 @@ export const CHORES = [
   "room": "Outdoor",
   "minutes": 30,
   "timesPerWeek": 0.5,
-  "icon": "🍂"
+  "icon": "rake-leaves"
  }
 ];
 export const PACKS = [

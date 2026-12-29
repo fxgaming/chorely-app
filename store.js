@@ -1,8 +1,12 @@
 // Persistence and validation at the boundary: localStorage, backup files, share links.
 import { STORAGE_KEY, SHARE_PARAM, APP_NAME } from './config.js';
+import { ICON_IDS, GENERIC_ICON } from './chore-icon-ids.js';
 import { MAX_MEMBERS, MIN_MEMBERS, weekStartOf, emptyState, splitChores, buildWeekTasks } from './core.js';
 
 const NAME_MAX = 24;
+const KNOWN_ICONS = new Set(ICON_IDS);
+/** Icon id for a chore, from the generated known list only. Chores outside the library (custom ones) get the generic icon. */
+export const iconFor = (choreId) => (typeof choreId === 'string' && choreId !== GENERIC_ICON && KNOWN_ICONS.has(choreId) ? choreId : GENERIC_ICON);
 const CHORE_NAME_MAX = 40;
 const MAX_CHORES = 200;
 
@@ -35,7 +39,7 @@ export function validChore(c, memberIds) {
   return {
     id: c.id, name,
     room: cleanText(c.room, 20) || 'Household',
-    icon: cleanText(c.icon, 8) || '\u2728',
+    icon: iconFor(c.id), // stored or imported icon text (old emoji) is ignored
     minutes: Math.round(c.minutes),
     timesPerWeek: c.timesPerWeek,
     assigneeId,
@@ -71,7 +75,9 @@ export function validateState(raw, todayIso) {
       return { id: t.id, choreId: t.choreId, day: t.day, assigneeId: keep ? t.assigneeId : byChore.get(t.choreId), minutes: t.minutes, done, swapped: !!t.swapped && keep };
     });
   tasks = dedupeById(tasks);
-  if (!Array.isArray(w.tasks)) tasks = buildWeekTasks(split, start);
+  // Partial first week (set up midweek); older saves have none and are full weeks.
+  const firstDay = Number.isInteger(w.firstDay) && w.firstDay > 0 && w.firstDay <= 6 ? w.firstDay : 0;
+  if (!Array.isArray(w.tasks)) tasks = buildWeekTasks(split, start, firstDay);
   const history = (Array.isArray(raw.history) ? raw.history : []).filter((e) => isObj(e) && isIso(e.weekStart)).slice(0, 52).map((e) => ({
     weekStart: e.weekStart,
     members: (Array.isArray(e.members) ? e.members : []).filter(isObj).slice(0, 16).map((m) => ({ id: String(m.id).slice(0, 64), name: cleanText(m.name, NAME_MAX), assigned: +m.assigned || 0, done: +m.done || 0 })),
@@ -82,7 +88,7 @@ export function validateState(raw, todayIso) {
     ...base,
     phase,
     household: { name: cleanText(h.name, 30), members, chores: split },
-    week: { start, tasks, formerNames },
+    week: firstDay ? { start, firstDay, tasks, formerNames } : { start, tasks, formerNames },
     history,
     streak: {
       current: isNum(s.current, 0, 1e4) ? Math.floor(s.current) : 0,
@@ -158,7 +164,7 @@ export function setupPayload(state) {
     n: name,
     m: members.map((m) => [m.name, m.share]),
     // [id, name, room, icon, minutes, timesPerWeek, pinnedTo (-1 if not pinned), owner] so the copy matches the sender's split.
-    c: chores.map((c) => [c.id, c.name, c.room, c.icon, c.minutes, c.timesPerWeek, c.pinned ? idx.get(c.assigneeId) : -1, idx.has(c.assigneeId) ? idx.get(c.assigneeId) : -1]),
+    c: chores.map((c) => [c.id, c.name, c.room, iconFor(c.id), c.minutes, c.timesPerWeek, c.pinned ? idx.get(c.assigneeId) : -1, idx.has(c.assigneeId) ? idx.get(c.assigneeId) : -1]),
   };
 }
 

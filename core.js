@@ -134,10 +134,43 @@ export function spreadDays(choreId, n) {
   return days.sort((a, b) => a - b);
 }
 
-export function buildWeekTasks(chores, weekStartIso) {
+/**
+ * Tasks for one week. firstDay > 0 is a partial first week (household set up midweek): each chore gets
+ * its share of the remaining days (rounded), spread over firstDay..Sunday, so nothing starts overdue.
+ */
+/** Days for n occurrences spread over firstDay..Sunday (partial first week). */
+function spreadOver(choreId, n, firstDay) {
+  const left = 7 - firstDay;
+  const shift = hash(choreId + ':day') % left;
+  const days = [];
+  for (let i = 0; i < n; i++) days.push(firstDay + ((Math.floor((i * left) / n) + shift) % left));
+  return days.sort((a, b) => a - b);
+}
+/**
+ * Chores due this week whose partial-week count rounds to 0 (e.g. weekly chores on a Friday setup).
+ * About left/7 of them still happen once, so a short first week is never empty or thin. The pick is a
+ * fixed per-chore rank (hash of the id), so adding or editing one chore moves at most one other.
+ * At least one is kept when nothing else would be due.
+ */
+function partialExtras(chores, weekStartIso, left, counts) {
+  const zero = chores.filter((c) => counts.get(c.id) === 0 && occurrencesInWeek(c, weekStartIso) > 0);
+  if (!zero.length) return [];
+  const others = [...counts.values()].reduce((a, b) => a + b, 0);
+  const k = Math.max(Math.round((zero.length * left) / 7), others === 0 ? 1 : 0);
+  const rank = (c) => hash(c.id + ':partial');
+  return zero.sort((a, b) => rank(a) - rank(b) || (a.id < b.id ? -1 : 1)).slice(0, k).map((c) => c.id);
+}
+export function buildWeekTasks(chores, weekStartIso, firstDay = 0) {
   const tasks = [];
+  const left = 7 - firstDay;
+  const counts = new Map(chores.map((c) => {
+    const full = occurrencesInWeek(c, weekStartIso);
+    return [c.id, firstDay > 0 ? Math.min(left, Math.round((full * left) / 7)) : full];
+  }));
+  if (firstDay > 0) for (const id of partialExtras(chores, weekStartIso, left, counts)) counts.set(id, 1);
   for (const c of chores) {
-    const days = spreadDays(c.id, occurrencesInWeek(c, weekStartIso));
+    const n = counts.get(c.id);
+    const days = firstDay > 0 ? spreadOver(c.id, n, firstDay) : spreadDays(c.id, n);
     days.forEach((day, i) => {
       tasks.push({ id: weekStartIso + ':' + c.id + ':' + i, choreId: c.id, day, assigneeId: c.assigneeId, minutes: c.minutes, done: false, swapped: false });
     });
@@ -145,16 +178,49 @@ export function buildWeekTasks(chores, weekStartIso) {
   return tasks.sort((a, b) => a.day - b.day || b.minutes - a.minutes || (a.id < b.id ? -1 : 1));
 }
 
+/**
+ * Fair split of one partial week's tasks. Rounding a chore's count to the days left can skew the
+ * chore-level split, so open tasks are placed one by one (longest first) on whoever stays closest
+ * to their share-weighted target. Done, swapped and pinned-chore tasks keep their person and count.
+ */
+export function fairTasks(tasks, members, chores) {
+  if (!members.length) return tasks;
+  const ids = new Set(members.map((m) => m.id));
+  const pinned = new Set(chores.filter((c) => c.pinned && ids.has(c.assigneeId)).map((c) => c.id));
+  const load = {};
+  for (const m of members) load[m.id] = 0;
+  const out = tasks.map((t) => ({ ...t }));
+  const free = [];
+  for (const t of out) {
+    if (ids.has(t.assigneeId) && (t.done || t.swapped || pinned.has(t.choreId))) load[t.assigneeId] += t.minutes;
+    else free.push(t);
+  }
+  free.sort((a, b) => b.minutes - a.minutes || (a.id < b.id ? -1 : 1));
+  for (const t of free) {
+    let best = members[0];
+    for (const m of members) {
+      const r = (load[m.id] + t.minutes) / m.share;
+      const rb = (load[best.id] + t.minutes) / best.share;
+      if (r < rb - 1e-9 || (Math.abs(r - rb) <= 1e-9 && m.share > best.share)) best = m;
+    }
+    t.assigneeId = best.id;
+    load[best.id] += t.minutes;
+  }
+  return out;
+}
+
 /** Rebuild this week's tasks after chores change, keeping check-offs and swaps. */
 export function syncWeek(state) {
   const old = new Map(state.week.tasks.map((t) => [t.id, t]));
   const memberIds = new Set(state.household.members.map((m) => m.id));
-  const tasks = buildWeekTasks(state.household.chores, state.week.start).map((t) => {
+  const firstDay = state.week.firstDay || 0;
+  let tasks = buildWeekTasks(state.household.chores, state.week.start, firstDay).map((t) => {
     const prev = old.get(t.id);
     if (!prev) return t;
     const keepAssignee = (prev.swapped || prev.done) && memberIds.has(prev.assigneeId);
     return { ...t, done: prev.done, swapped: prev.swapped && keepAssignee, assigneeId: keepAssignee ? prev.assigneeId : t.assigneeId };
   });
+  if (firstDay > 0) tasks = fairTasks(tasks, state.household.members, state.household.chores);
   return { ...state, week: { ...state.week, tasks } };
 }
 
@@ -175,11 +241,14 @@ export function emptyState(todayIso) {
 export function startHousehold(state, { name, members, chores }, todayIso) {
   const split = splitChores(members, chores, { keepAssigned: true });
   const start = weekStartOf(todayIso);
+  // Set up midweek: the first week runs from today to Sunday (no overdue chores). Later weeks are full Monday weeks.
+  const firstDay = Math.min(6, Math.max(0, daysBetween(start, todayIso)));
+  const tasks = firstDay > 0 ? fairTasks(buildWeekTasks(split, start, firstDay), members, split) : buildWeekTasks(split, start);
   return {
     ...state,
     phase: 'ready',
     household: { name, members, chores: split },
-    week: { start, tasks: buildWeekTasks(split, start) },
+    week: firstDay > 0 ? { start, firstDay, tasks } : { start, tasks },
     undo: [],
   };
 }
@@ -256,6 +325,57 @@ export function weekLoads(state, tasks = state.week.tasks) {
 export function previewReassign(state, choreId, memberId) {
   const chores = state.household.chores.map((c) => (c.id === choreId ? { ...c, assigneeId: memberId } : c));
   return loads(state.household.members, chores);
+}
+
+/** Largest distance from target, in minutes, for a loads map. Lower is fairer. */
+function spread(members, load, target) {
+  return members.reduce((g, m) => Math.max(g, Math.abs(load[m.id] - target[m.id])), 0);
+}
+/**
+ * "Move this chore for every week" options, fairest first. Each option names the receiver's new weekly
+ * total and their target, which is all the sheet shows. Ties keep member order; the current owner is last.
+ */
+export function moveOptions(members, chores, choreId) {
+  const chore = chores.find((c) => c.id === choreId);
+  const target = targets(members, chores);
+  return members.map((m, i) => {
+    const after = loads(members, chores.map((c) => (c.id === choreId ? { ...c, assigneeId: m.id } : c)));
+    return { memberId: m.id, current: chore.assigneeId === m.id, total: after[m.id], target: target[m.id], gap: spread(members, after, target), i };
+  }).sort((a, b) => a.current - b.current || a.gap - b.gap || a.i - b.i);
+}
+/** Share-weighted targets for this week's tasks. */
+export function weekTargets(state) {
+  const total = state.week.tasks.filter((t) => state.household.members.some((m) => m.id === t.assigneeId)).reduce((s, t) => s + t.minutes, 0);
+  const shareSum = state.household.members.reduce((s, m) => s + m.share, 0) || 1;
+  const out = {};
+  for (const m of state.household.members) out[m.id] = (total * m.share) / shareSum;
+  return out;
+}
+const assignedMap = (state, tasks) => Object.fromEntries(Object.entries(weekLoads(state, tasks)).map(([k, v]) => [k, v.assigned]));
+/** "Hand it over this week" options for a task, fairest first: receiver's new week total and target. */
+export function handOverOptions(state, taskId) {
+  const t = state.week.tasks.find((x) => x.id === taskId);
+  const ms = state.household.members;
+  const target = weekTargets(state);
+  return ms.filter((m) => m.id !== t.assigneeId).map((m, i) => {
+    const after = assignedMap(state, state.week.tasks.map((x) => (x.id === taskId ? { ...x, assigneeId: m.id } : x)));
+    return { memberId: m.id, total: after[m.id], target: target[m.id], gap: spread(ms, after, target), i };
+  }).sort((a, b) => a.gap - b.gap || a.i - b.i);
+}
+/** "Trade for one of theirs" options, fairest first. The receiver is the person who takes this task. */
+export function tradeOptions(state, taskId) {
+  const t = state.week.tasks.find((x) => x.id === taskId);
+  const ms = state.household.members;
+  const isMember = (id) => ms.some((m) => m.id === id);
+  if (!t || !isMember(t.assigneeId)) return [];
+  const target = weekTargets(state);
+  return state.week.tasks
+    .filter((x) => !x.done && x.assigneeId !== t.assigneeId && x.id !== t.id && isMember(x.assigneeId))
+    .map((x, i) => {
+      const after = assignedMap(state, state.week.tasks.map((y) => (y.id === t.id ? { ...y, assigneeId: x.assigneeId } : y.id === x.id ? { ...y, assigneeId: t.assigneeId } : y)));
+      return { taskId: x.id, memberId: x.assigneeId, total: after[x.assigneeId], target: target[x.assigneeId], gap: spread(ms, after, target), i };
+    })
+    .sort((a, b) => a.gap - b.gap || a.i - b.i);
 }
 
 /** Manual reassignment: pins the chore to a member and updates open tasks this week. */
