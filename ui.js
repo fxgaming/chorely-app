@@ -1,5 +1,5 @@
 // Chorely UI: renders screens into #app and wires events by delegation.
-import { APP_NAME, TAGLINE, COPY, SHARE_PARAM } from './config.js';
+import { APP_NAME, TAGLINE, COPY, SHARE_PARAM, STORAGE_KEY } from './config.js';
 import * as C from './core.js';
 import * as S from './store.js';
 import { CHORES as LIBRARY, PACKS, ROOMS, DEFAULT_PACK_ID } from './library.js';
@@ -22,7 +22,11 @@ const DAY_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Satur
 const fmtDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
 // ---------- state ----------
-let state = S.loadState(localStorage, todayIso());
+const loaded = S.loadStateChecked(localStorage, todayIso());
+let state = loaded.state;
+// The saved text this tab last read or wrote. If storage no longer matches, another tab saved since.
+const readStored = () => { try { return localStorage.getItem(STORAGE_KEY); } catch { return null; } };
+let lastText = readStored();
 const ui = {
   screen: 'splash', introIdx: 0, tab: 'today', sheet: null, toast: null,
   draft: null, lib: null, person: 'all', shareNotice: false,
@@ -35,12 +39,46 @@ const colorOf = (id) => {
 const memberName = (id) => state.household.members.find((m) => m.id === id)?.name || state.week.formerNames?.[id] || 'Former housemate';
 const choreOf = (id) => state.household.chores.find((c) => c.id === id);
 
-function commit(next, { toast } = {}) {
+// Save. force skips the other-tab check (explicit replace actions: Start my week, restore).
+function commit(next, { toast, force = false } = {}) {
   if (next === state) return;
+  if (!force && readStored() !== lastText) return syncFromStorage('Another tab changed this household, so that tap wasn\u2019t saved. This is the latest.');
   state = next;
-  if (!S.saveState(localStorage, state)) ui.toast = { text: 'Couldn\u2019t save on this device. Storage may be full.' };
+  if (!persist()) saveFailed();
   else if (toast) ui.toast = toast;
   render();
+}
+function persist() {
+  const ok = S.saveState(localStorage, state);
+  if (ok) lastText = readStored();
+  return ok;
+}
+// First failure in a session opens a sheet offering a backup file; later ones are a toast.
+function saveFailed() {
+  if (saveFailed.shown) { ui.toast = { text: 'Couldn\u2019t save on this device. Storage may be full.' }; return; }
+  saveFailed.shown = true;
+  ui.sheet = { kind: 'info', title: 'Couldn\u2019t save on this device', html: '<p>Storage may be full or blocked. Your last change shows here but may be gone when the app closes. Save a backup file to keep your household safe.</p><div class="stack"><button class="btn primary" data-action="backup">Save a backup file</button></div>' };
+}
+// Another tab saved: adopt its state instead of writing over it.
+function syncFromStorage(msg) {
+  lastText = readStored();
+  state = C.rollover(S.loadState(localStorage, todayIso()), todayIso());
+  if (ui.sheet && ui.sheet.kind !== 'info') ui.sheet = null;
+  if (state.phase === 'ready' && ['splash', 'intro', 'welcome'].includes(ui.screen)) ui.screen = 'home';
+  if (state.phase !== 'ready' && ui.screen === 'home') ui.screen = 'welcome';
+  ui.toast = { text: msg };
+  render();
+}
+window.addEventListener('storage', (e) => {
+  if ((e.key === STORAGE_KEY || e.key === null) && readStored() !== lastText) syncFromStorage('Updated from another tab.');
+});
+// Ask the browser to keep this site's storage (best effort; Safari may decide on its own).
+function askPersist() {
+  try {
+    if (askPersist.done || !navigator.storage || !navigator.storage.persist) return;
+    askPersist.done = true;
+    navigator.storage.persisted().then((p) => (p ? true : navigator.storage.persist())).catch(() => {});
+  } catch { /* not supported */ }
 }
 function commitWithUndo(next) {
   const label = C.lastUndoLabel(next);
@@ -188,6 +226,7 @@ function welcome() {
     '<button class="btn ghost wrap" data-action="paste-share">' + esc(COPY.welcomeShare) + '</button>' +
     '<button class="btn ghost" data-action="restore">Restore from a backup file</button>' +
     '<p class="fine">Use first names or nicknames. Nothing leaves this phone unless you share a link or save a backup.</p>' +
+    '<p class="fine note-home">On iPhone, Safari and a Home Screen app keep separate data. To move a household, save a backup file in More, then restore it in the other.</p>' +
     '</div></section>';
 }
 
@@ -233,7 +272,7 @@ function libraryTotals() {
   const total = C.totalWeeklyMinutes(chosen);
   const people = ui.lib.mode === 'setup' ? ui.draft.members : state.household.members;
   const shares = people.reduce((s, m) => s + m.share, 0) || 1;
-  return '<b>' + chosen.length + ' chore' + (chosen.length === 1 ? '' : 's') + ' selected</b><small>' + fmtMin(total) + ' min a week · about ' + fmtMin(total / shares) + ' per full share</small>';
+  return '<b>' + chosen.length + ' chore' + (chosen.length === 1 ? '' : 's') + ' selected</b><small>' + fmtMin(total) + ' min a week<span class="per-share"> · about ' + fmtMin(total / shares) + ' per full share</span></small>';
 }
 function library() {
   const L = ui.lib;
@@ -449,6 +488,7 @@ function render() {
   const active = document.activeElement && document.activeElement.id;
   $app.innerHTML = screens[ui.screen]() + sheetHtml() + toast;
   document.title = APP_NAME;
+  fitBottomBar();
   if (ui.screen === 'intro') introMount();
   if (ui.sheet && !ui.sheet.focused) {
     ui.sheet.focused = true;
@@ -464,8 +504,22 @@ function render() {
     render.t = setTimeout(() => { if (ui.toast === t) { ui.toast = null; $app.querySelector('.toast')?.remove(); } }, t.undo ? 6000 : 3500);
   }
 }
+// Fixed bottom bars (Continue/Next/Start bars, the tab bar) can grow with large text. Content reserves
+// their real height through --bar-h; .big-text drops optional detail so the bar stays compact.
+let barObserver = null;
+function fitBottomBar() {
+  const root = document.documentElement;
+  root.classList.toggle('big-text', parseFloat(getComputedStyle(root).fontSize) >= 22);
+  const bar = $app.querySelector('.bottom.sticky, .tabbar');
+  const set = () => root.style.setProperty('--bar-h', (bar ? Math.ceil(bar.getBoundingClientRect().height) : 0) + 'px');
+  set();
+  if (barObserver) barObserver.disconnect();
+  if (bar && window.ResizeObserver) { barObserver = new ResizeObserver(set); barObserver.observe(bar); }
+}
+window.addEventListener('resize', fitBottomBar);
 const go = (screen) => { ui.screen = screen; ui.sheet = null; render(); window.scrollTo(0, 0); };
 
+let lastToggle = { id: null, t: 0 };
 // ---------- actions ----------
 const actions = {
   'intro-next': () => (ui.introIdx < COPY.intro.length - 1 ? introGo(ui.introIdx + 1) : go('welcome')),
@@ -531,12 +585,20 @@ const actions = {
     const chores = draftChores();
     const next = C.startHousehold(C.emptyState(todayIso()), { name: S.cleanText(d.name, 30), members: d.members.map((m) => ({ ...m })), chores }, todayIso());
     ui.draft = null; ui.lib = null; ui.tab = 'today'; ui.screen = 'home';
-    commit(next, { toast: { text: COPY.freshWeek } });
+    commit(next, { toast: { text: COPY.freshWeek }, force: true });
+    askPersist();
     window.scrollTo(0, 0);
   },
   tab: (el) => { ui.tab = el.dataset.tab; ui.toast = null; render(); window.scrollTo(0, 0); },
   person: (el) => { ui.person = el.dataset.id; render(); },
-  'toggle-task': (el) => { if (el.dataset.close) ui.sheet = null; commitWithUndo(C.toggleTask(state, el.dataset.id)); },
+  'toggle-task': (el) => {
+    // A second tap on the same check-off within 300 ms is a double tap, not an undo.
+    const now = performance.now();
+    if (lastToggle.id === el.dataset.id && now - lastToggle.t < 300) return;
+    lastToggle = { id: el.dataset.id, t: now };
+    if (el.dataset.close) ui.sheet = null;
+    commitWithUndo(C.toggleTask(state, el.dataset.id));
+  },
   'task-sheet': (el) => { ui.sheet = { kind: 'task', taskId: el.dataset.id }; render(); },
   'hand-over': (el) => { const id = ui.sheet.taskId; ui.sheet = null; commitWithUndo(C.handOverTask(state, id, el.dataset.id)); },
   trade: (el) => { const id = ui.sheet.taskId; ui.sheet = null; commitWithUndo(C.swapTasks(state, id, el.dataset.id)); },
@@ -577,6 +639,16 @@ const actions = {
     if (r.error) return (document.getElementById('paste-err').textContent = r.error);
     applyShare(r.setup);
   },
+  'save-original': () => {
+    const text = S.readOriginal(localStorage);
+    if (!text) { ui.toast = { text: 'There\u2019s no original copy on this device.' }; return render(); }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    a.download = APP_NAME.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-original-' + todayIso() + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    ui.sheet = null; ui.toast = { text: 'Original saved to your downloads.' }; render();
+  },
   backup: () => {
     const blob = new Blob([S.backupText(state)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -584,7 +656,7 @@ const actions = {
     a.download = APP_NAME.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-backup-' + todayIso() + '.json';
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    ui.toast = { text: 'Backup saved to your downloads.' }; render();
+    ui.sheet = null; ui.toast = { text: 'Backup saved to your downloads.' }; render();
   },
   restore: () => document.getElementById('restore-file').click(),
   about: () => {
@@ -593,6 +665,7 @@ const actions = {
   },
   'delete-all': () => confirmSheet('Delete all data?', 'This removes your household, chores and past weeks from this device. Save a backup first if you might want them back.', 'Delete everything', () => {
     S.clearState(localStorage);
+    lastText = readStored();
     state = C.emptyState(todayIso());
     ui.draft = null; ui.tab = 'today';
     go('welcome');
@@ -632,6 +705,8 @@ function applyShare(setup) {
 $app.addEventListener('click', (e) => {
   const el = e.target.closest('[data-action]');
   if (!el || el.disabled) return;
+  if (ui.screen === 'home' && checkRollover()) { e.preventDefault(); return; } // the app was open across midnight
+  if (el.dataset.action !== 'toggle-task') lastToggle = { id: null, t: 0 }; // e.g. Undo in between: the next tap is deliberate
   const fn = actions[el.dataset.action];
   if (fn) { e.preventDefault(); fn(el); }
 });
@@ -659,6 +734,25 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && ui.sheet) { ui.sheet = null; render(); }
 });
 
+// Keyboard: --kb is how much of the layout viewport the keyboard covers; sheets sit above it.
+if (window.visualViewport) {
+  const vv = window.visualViewport;
+  const kb = () => document.documentElement.style.setProperty('--kb', Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) + 'px');
+  vv.addEventListener('resize', kb);
+  vv.addEventListener('scroll', kb);
+  kb();
+}
+// A focused field that ends up under the keyboard or a sticky bar is scrolled into view.
+document.addEventListener('focusin', (e) => {
+  const el = e.target;
+  if (!el.matches || !el.matches('input, textarea, select')) return;
+  setTimeout(() => {
+    const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    const r = el.getBoundingClientRect();
+    if (r.bottom > vh - 96 || r.top < 0) el.scrollIntoView({ block: 'center' });
+  }, 350);
+});
+
 const fileInput = document.getElementById('restore-file');
 fileInput.addEventListener('change', async () => {
   const f = fileInput.files[0];
@@ -666,26 +760,44 @@ fileInput.addEventListener('change', async () => {
   if (!f) return;
   const r = S.parseBackup(await f.text(), todayIso());
   if (r.error) { ui.toast = { text: r.error }; return render(); }
-  const doIt = () => { state = C.rollover(r.state, todayIso()); S.saveState(localStorage, state); ui.tab = 'today'; ui.toast = { text: 'Backup restored.' }; go('home'); };
+  const doIt = () => { state = C.rollover(r.state, todayIso()); if (!persist()) saveFailed(); ui.tab = 'today'; ui.toast = { text: 'Backup restored.' }; go('home'); };
   if (state.phase === 'ready') confirmSheet('Restore this backup?', 'It replaces the household on this device.', 'Restore', doIt, true);
   else doIt();
 });
 
 // ---------- rollover on load and on return ----------
+// Returns true when it changed what is on screen (new week, or a new day), so a tap that triggered it is dropped.
+let shownDay = todayIso();
 function checkRollover() {
-  if (state.phase !== 'ready') return;
-  const next = C.rollover(state, todayIso());
+  const day = todayIso();
+  const dayChanged = day !== shownDay;
+  shownDay = day;
+  if (state.phase !== 'ready') return false;
+  const next = C.rollover(state, day);
   if (next !== state) {
     const s = next.streak;
     commit(next, { toast: { text: s.current > 0 ? COPY.freshWeek + ' ' + s.current + '-week streak.' : COPY.freshWeek } });
+    return true;
   }
+  if (dayChanged && ui.screen === 'home') { render(); return true; }
+  return false;
 }
+setInterval(() => { if (document.visibilityState !== 'hidden') checkRollover(); }, 30000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkRollover(); });
 window.addEventListener('pageshow', checkRollover);
 
 // ---------- boot ----------
+function damagedSheet() {
+  if (!loaded.problem) return;
+  const l = loaded.lost;
+  const parts = l ? [l.members && l.members + (l.members === 1 ? ' person' : ' people'), l.chores && l.chores + (l.chores === 1 ? ' chore' : ' chores'), l.tasks && l.tasks + (l.tasks === 1 ? ' task' : ' tasks')].filter(Boolean).join(', ') : '';
+  ui.sheet = { kind: 'info', title: loaded.problem === 'partial' ? 'Some saved data couldn\u2019t be read' : 'Saved data couldn\u2019t be read',
+    html: '<p>' + (loaded.problem === 'partial' ? 'Part of your household couldn\u2019t be read and was left out (' + esc(parts) + ').' : 'Chorely couldn\u2019t read the household saved on this device, so it\u2019s starting fresh.') +
+      ' The original is kept on this device until you delete all data.</p><div class="stack"><button class="btn primary" data-action="save-original">Save the original as a file</button></div>' };
+}
 function boot() {
   render();
+  if (state.phase === 'ready') askPersist();
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   setTimeout(() => {
     checkRollover();
@@ -698,7 +810,9 @@ function boot() {
       else applyShare(r.setup);
       return;
     }
-    go(state.phase === 'ready' ? 'home' : 'intro');
+    ui.screen = state.phase === 'ready' ? 'home' : 'intro';
+    damagedSheet();
+    render(); window.scrollTo(0, 0);
   }, reduce ? 200 : 1100);
 }
 boot();

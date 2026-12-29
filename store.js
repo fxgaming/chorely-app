@@ -10,9 +10,21 @@ export const iconFor = (choreId) => (typeof choreId === 'string' && choreId !== 
 const CHORE_NAME_MAX = 40;
 const MAX_CHORES = 200;
 
+const GRAPHEMES = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+/** Cut to at most max UTF-16 units (the old limit, matching input maxlength) without splitting a character. */
+export function clipText(s, max) {
+  if (s.length <= max) return s;
+  const parts = GRAPHEMES ? Array.from(GRAPHEMES.segment(s), (x) => x.segment) : Array.from(s);
+  let out = '';
+  for (const p of parts) {
+    if (out.length + p.length > max) break;
+    out += p;
+  }
+  return out;
+}
 export function cleanText(s, max) {
   if (typeof s !== 'string') return '';
-  return s.replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
+  return clipText(s.replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim(), max).trim();
 }
 const isNum = (n, lo, hi) => typeof n === 'number' && Number.isFinite(n) && n >= lo && n <= hi;
 const isIso = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
@@ -100,14 +112,42 @@ export function validateState(raw, todayIso) {
 }
 
 // ---------- localStorage ----------
-export function loadState(storage, todayIso) {
-  try {
-    const text = storage.getItem(STORAGE_KEY);
-    if (!text) return emptyState(todayIso);
-    return validateState(JSON.parse(text), todayIso) || emptyState(todayIso);
-  } catch {
-    return emptyState(todayIso);
+/** Where an unreadable or partly invalid save is kept, untouched, before the app writes over it. */
+export const ORIGINAL_KEY = STORAGE_KEY + ':original';
+const countOf = (x) => (Array.isArray(x) ? x.length : 0);
+/**
+ * Load with a damage report. problem: null | 'unreadable' (nothing usable) | 'partial' (some people,
+ * chores or tasks were dropped). On a problem the stored text is copied to ORIGINAL_KEY once
+ * (an earlier copy is never overwritten), so nothing is lost when the app saves again.
+ */
+export function loadStateChecked(storage, todayIso) {
+  let text = null;
+  try { text = storage.getItem(STORAGE_KEY); } catch { /* storage blocked */ }
+  if (!text) return { state: emptyState(todayIso), problem: null, lost: null };
+  let raw = null;
+  let state = null;
+  try { raw = JSON.parse(text); state = validateState(raw, todayIso); } catch { /* unreadable */ }
+  let problem = state ? null : 'unreadable';
+  let lost = null;
+  if (state && state.phase === 'ready' && isObj(raw.household)) {
+    lost = {
+      members: Math.max(0, countOf(raw.household.members) - state.household.members.length),
+      chores: Math.max(0, countOf(raw.household.chores) - state.household.chores.length),
+      tasks: Math.max(0, countOf(raw.week && raw.week.tasks) - state.week.tasks.length),
+    };
+    if (lost.members || lost.chores || lost.tasks) problem = 'partial';
+    else lost = null;
   }
+  if (problem) {
+    try { if (storage.getItem(ORIGINAL_KEY) == null) storage.setItem(ORIGINAL_KEY, text); } catch { /* best effort */ }
+  }
+  return { state: state || emptyState(todayIso), problem, lost };
+}
+export function loadState(storage, todayIso) {
+  return loadStateChecked(storage, todayIso).state;
+}
+export function readOriginal(storage) {
+  try { return storage.getItem(ORIGINAL_KEY); } catch { return null; }
 }
 export function saveState(storage, state) {
   const { undo, ...rest } = state;
@@ -120,6 +160,7 @@ export function saveState(storage, state) {
 }
 export function clearState(storage) {
   storage.removeItem(STORAGE_KEY);
+  storage.removeItem(ORIGINAL_KEY);
 }
 
 // ---------- backup ----------
