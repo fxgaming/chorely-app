@@ -286,3 +286,15 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .big-text .per-share { display: none; }
 .big-text .bottom.sticky { padding-top: 8px; padding-bottom: calc(var(--safe-bottom) + 8px); }
 .big-text .next-bar { padding: 8px 10px; gap: 8px; }
+
+/* Who's doing chores: heading, "?" help (44px target), hint, and each person's percentage. */
+.share-head { display: flex; align-items: center; gap: 2px; margin-top: 4px; }
+.share-head .lbl { margin: 0; }
+.share-count { margin-left: auto; font-size: 0.7813rem; font-weight: 800; color: var(--muted); }
+.help-btn { width: 44px; height: 44px; display: grid; place-items: center; margin: -10px 0; flex: none; }
+.help-btn span { width: 1.375rem; height: 1.375rem; border-radius: 50%; display: grid; place-items: center; background: #F3E3D8; color: var(--coral-ink); font-weight: 800; font-size: 0.8125rem; }
+.share-hint { font-size: 0.875rem; color: var(--muted); font-weight: 600; margin-top: -6px; }
+.pcol { flex: 1; min-width: 8em; display: flex; flex-direction: column; gap: 3px; }
+.pcol .pname { width: 100%; }
+.pct { font-size: 0.8125rem; font-weight: 700; color: var(--muted); padding-left: 4px; }
+.sheet .example { background: var(--card); color: var(--ink); padding: 12px; border-radius: 14px; }

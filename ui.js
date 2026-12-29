@@ -80,9 +80,12 @@ function askPersist() {
     navigator.storage.persisted().then((p) => (p ? true : navigator.storage.persist())).catch(() => {});
   } catch { /* not supported */ }
 }
+// How long toasts stay: check-off/uncheck (with Undo) 2.5 s, other Undo toasts 4 s, plain messages 3.5 s.
+export const TOAST_MS = { check: 2500, undo: 4000, plain: 3500 };
 function commitWithUndo(next) {
   const label = C.lastUndoLabel(next);
-  commit(next, { toast: label && next !== state ? { text: label, undo: true } : null });
+  const ms = label === 'Checked off' || label === 'Marked not done' ? TOAST_MS.check : TOAST_MS.undo;
+  commit(next, { toast: label && next !== state ? { text: label, undo: true, ms } : null });
 }
 
 // ---------- drafts ----------
@@ -230,6 +233,18 @@ function welcome() {
     '</div></section>';
 }
 
+// "Who's doing chores": heading with a "?" that explains Full and Half, used in setup and in More.
+function shareHead(count = '') {
+  return '<div class="share-head"><h2 class="lbl">Who\u2019s doing chores</h2>' +
+    '<button class="help-btn" data-action="share-help" aria-label="How Full and Half work"><span aria-hidden="true">?</span></button>' +
+    (count ? '<span class="share-count">' + esc(count) + '</span>' : '') + '</div>' +
+    '<p class="share-hint">Pick Half for anyone who should do less, like a kid or someone who\u2019s often away.</p>';
+}
+// Each person's part of the chores, from the shares (Full = 1, Half = 0.5).
+function pctLine(members, m) {
+  const total = members.reduce((sum, x) => sum + x.share, 0) || 1;
+  return '<small class="pct" data-testid="pct">' + Math.round((m.share / total) * 100) + '% of the chores</small>';
+}
 function setup1() {
   const d = ui.draft;
   return '<section class="screen setup">' + stepHeader(1, d.replacing ? 'cancel-share' : 'to-welcome') +
@@ -242,9 +257,9 @@ function setup1() {
     '<div class="stepper"><button class="sq" data-action="people-minus" aria-label="Fewer people"' + (d.members.length <= C.MIN_MEMBERS ? ' disabled' : '') + '>−</button>' +
     '<span class="n" aria-live="polite" data-testid="people-count">' + d.members.length + '</span>' +
     '<button class="sq plus" data-action="people-plus" aria-label="More people"' + (d.members.length >= C.MAX_MEMBERS ? ' disabled' : '') + '>+</button></div></div>' +
-    '<div class="lbl row"><span>People &amp; share</span><span>Half share = lighter load</span></div>' +
+    shareHead() +
     '<div class="people-list">' + d.members.map((m, i) =>
-      '<div class="person">' + avatar(m) + '<label class="sr" for="pn-' + i + '">Name of person ' + (i + 1) + '</label><input id="pn-' + i + '" class="pname" data-field="member-name" data-i="' + i + '" maxlength="24" placeholder="' + (i === 0 ? 'Add your name' : 'Add name') + '" value="' + esc(m.name) + '" autocomplete="off">' +
+      '<div class="person">' + avatar(m) + '<label class="sr" for="pn-' + i + '">Name of person ' + (i + 1) + '</label><span class="pcol"><input id="pn-' + i + '" class="pname" data-field="member-name" data-i="' + i + '" maxlength="24" placeholder="' + (i === 0 ? 'Add your name' : 'Add name') + '" value="' + esc(m.name) + '" autocomplete="off">' + pctLine(d.members, m) + '</span>' +
       seg('share-' + i, m.share, i) + '</div>').join('') + '</div>' +
     '<div class="bottom sticky"><button class="btn primary" data-action="setup-next1">Continue</button></div></section>';
 }
@@ -405,8 +420,8 @@ function people() {
   return '<section class="screen setup"><div class="step-head">' + backBtn('close-sub') + '<span class="stepn">Household</span></div>' +
     '<div class="head"><h1>Household &amp; people</h1><p>First names or nicknames only.</p></div>' +
     '<label class="lbl" for="hh-name">Home name</label><div class="field"><span aria-hidden="true">🏠</span><input id="hh-name" data-field="hh-name" maxlength="30" value="' + esc(state.household.name) + '" placeholder="Our home"></div>' +
-    '<div class="lbl row"><span>People &amp; share</span><span>' + ms.length + ' of ' + C.MAX_MEMBERS + '</span></div><div class="people-list">' +
-    ms.map((m, i) => '<div class="person">' + avatar(m) + '<label class="sr" for="mn-' + i + '">Name</label><input id="mn-' + i + '" class="pname" placeholder="Add name" data-field="live-member-name" data-id="' + esc(m.id) + '" maxlength="24" value="' + esc(m.name) + '">' +
+    shareHead(ms.length + ' of ' + C.MAX_MEMBERS) + '<div class="people-list">' +
+    ms.map((m, i) => '<div class="person">' + avatar(m) + '<label class="sr" for="mn-' + i + '">Name</label><span class="pcol"><input id="mn-' + i + '" class="pname" placeholder="Add name" data-field="live-member-name" data-id="' + esc(m.id) + '" maxlength="24" value="' + esc(m.name) + '">' + pctLine(ms, m) + '</span>' +
       seg('ls-' + i, m.share, i).replace(/set-share/g, 'live-share') + (ms.length > 1 ? '<button class="icon-btn sm" data-action="remove-member" data-id="' + esc(m.id) + '" aria-label="Remove ' + esc(m.name) + '">✕</button>' : '') + '</div>').join('') + '</div>' +
     (ms.length < C.MAX_MEMBERS ? '<button class="btn ghost" data-action="add-member">+ Add a person</button>' : '') + '</section>';
 }
@@ -499,9 +514,13 @@ function render() {
     if (el) el.focus();
   }
   if (ui.toast) {
-    clearTimeout(render.t);
+    // Each new toast starts its own full timer; re-rendering the same toast doesn't extend it.
     const t = ui.toast;
-    render.t = setTimeout(() => { if (ui.toast === t) { ui.toast = null; $app.querySelector('.toast')?.remove(); } }, t.undo ? 6000 : 3500);
+    if (render.toast !== t) {
+      render.toast = t;
+      clearTimeout(render.t);
+      render.t = setTimeout(() => { if (ui.toast === t) { ui.toast = null; $app.querySelector('.toast')?.remove(); } }, t.ms || (t.undo ? TOAST_MS.undo : TOAST_MS.plain));
+    }
   }
 }
 // Fixed bottom bars (Continue/Next/Start bars, the tab bar) can grow with large text. Content reserves
@@ -528,6 +547,12 @@ const actions = {
   'start-setup': () => { ui.draft = ui.draft || newDraft(); go('setup1'); },
   'people-plus': () => { const d = ui.draft; if (d.members.length < C.MAX_MEMBERS) { const n = d.members.length + 1; d.members.push({ id: nextMemberId(d.members), name: '', share: 1 }); render(); } },
   'people-minus': () => { if (ui.draft.members.length > C.MIN_MEMBERS) { const gone = ui.draft.members.pop(); for (const k in ui.draft.pins) if (ui.draft.pins[k] === gone.id) delete ui.draft.pins[k]; render(); } },
+  'share-help': () => {
+    ui.sheet = { kind: 'info', title: 'Full and Half', html: '<p>Chores are split by the minutes they take. Full does a full share. Half does half as much as a Full person, not half of all the chores.</p>' +
+      '<p class="example"><b>Example:</b> 150 minutes of chores a week, one person on Full and one on Half. Full gets 100 minutes, Half gets 50.</p>' +
+      '<p>You can change this anytime in More \u203a Household &amp; people.</p>' };
+    render();
+  },
   'set-share': (el) => { ui.draft.members[+el.dataset.i].share = +el.dataset.share; render(); },
   'setup-next1': () => {
     const d = ui.draft;
