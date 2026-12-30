@@ -335,3 +335,17 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .recap-more summary::-webkit-details-marker { display: none; }
 .recap-more summary::after { content: '\25BE'; flex: none; transition: transform .15s; }
 .recap-more[open] summary::after { transform: rotate(180deg); }
+
+/* How to share or get a chore list. */
+.guide .head { margin-bottom: 0; }
+.guide-sec { background: var(--card); border-radius: var(--radius); padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px; scroll-margin-top: 12px; }
+.guide-art { width: 100%; max-width: 15rem; height: auto; align-self: center; }
+.guide-sec h2 { display: flex; align-items: center; gap: 10px; font-size: 1.125rem; margin: 0; }
+.guide-n { flex: none; width: 1.75rem; height: 1.75rem; border-radius: 50%; display: grid; place-items: center; background: #F3E3D8; color: var(--coral-ink); font-weight: 800; font-size: 0.9375rem; }
+.guide-steps { margin: 0; padding-left: 1.375rem; display: flex; flex-direction: column; gap: 6px; font-weight: 600; font-size: 0.9375rem; }
+.guide-sec .fine a { color: var(--coral-ink); font-weight: 800; }
+.guide-sec .stack { margin-top: 2px; }
+.guide-link { color: var(--coral-ink); align-self: center; text-decoration: underline; }
+.guide .step-head { position: sticky; top: 0; z-index: 5; background: var(--bg); margin: calc(-1 * (var(--safe-top) + 16px)) calc(-1 * var(--gr)) 0 calc(-1 * var(--gl)); padding: calc(var(--safe-top) + 12px) var(--gr) 8px var(--gl); box-shadow: 0 6px 10px -8px rgba(59, 42, 47, .25); }
+.guide-sec { scroll-margin-top: calc(var(--safe-top) + 76px); }
+.guide-path { font-size: 1rem; margin: 4px 0 0; color: var(--coral-ink); }

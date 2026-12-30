@@ -230,6 +230,7 @@ function welcome() {
     '<div class="stack">' +
     '<button class="btn primary" data-action="start-setup">' + esc(COPY.welcomeCta) + '</button>' +
     '<button class="btn ghost wrap" data-action="paste-share">' + esc(COPY.welcomeShare) + '</button>' +
+    '<button class="link guide-link" data-action="open-guide" data-part="get">' + esc(COPY.guideGetLink) + '</button>' +
     '<button class="btn ghost" data-action="restore">Restore from a backup file</button>' +
     '<p class="fine">Use first names or nicknames. Nothing leaves this phone unless you share a link or save a backup.</p>' +
     '<p class="fine note-home">On iPhone, Safari and a Home Screen app keep separate data. To move a household, save a backup file in More, then restore it in the other.</p>' +
@@ -475,6 +476,7 @@ function moreTab() {
     item('open-history', '📅', 'Past weeks', state.history.length + ' saved') +
     item('share', '🔗', 'Share a copy of this setup', 'A link that copies it once. Not live sync.') +
     item('paste-share', '📋', 'Paste a share link') +
+    item('open-guide', '❓', esc(COPY.guideTitle), 'Pictures and steps. One-time copies, no sync.') +
     item('backup', '💾', 'Save a backup file') +
     item('restore', '📂', 'Restore from a backup file') +
     item('about', 'ℹ️', 'About & privacy') +
@@ -506,6 +508,72 @@ function historyScreen() {
     (h.length ? h.map((e) => '<details class="hist"><summary><b>Week of ' + fmtDate(e.weekStart) + '</b><span>' + e.tasksDone + ' of ' + e.tasksTotal + ' done</span></summary><ul>' +
       e.members.map((m) => '<li><span>' + esc(m.name) + '</span><span>' + fmtMin(m.done) + ' of ' + fmtMin(m.assigned) + ' min</span></li>').join('') + '</ul></details>').join('')
       : '<p class="empty">Your first week will show up here after it ends.</p>') + '</section>';
+}
+
+
+// ---------- how to share or get a chore list ----------
+// Apple's current Safari steps (checked Dec 29, 2026): https://support.apple.com/guide/iphone/turn-a-website-into-an-app-iphea86e5236/ios
+export const APPLE_HOME_SCREEN_URL = 'https://support.apple.com/guide/iphone/turn-a-website-into-an-app-iphea86e5236/ios';
+/** The app's own address, with no share fragment or query (so it never carries a household). */
+export const appLink = () => location.origin + location.pathname;
+// Small drawings in the app's palette, decorative (the steps say everything).
+const art = (body) => '<svg class="guide-art" viewBox="0 0 160 96" aria-hidden="true" focusable="false">' + body + '</svg>';
+const phone = (x, fill = '#FFFFFF') => '<rect x="' + x + '" y="8" width="46" height="80" rx="9" fill="' + fill + '" stroke="#3B2A2F" stroke-width="3"/><rect x="' + (x + 17) + '" y="13" width="12" height="3" rx="1.5" fill="#3B2A2F"/>';
+const ART = {
+  app: art(phone(20) + '<rect x="31" y="30" width="24" height="24" rx="7" fill="#FF8A5B"/><path d="M37 42l4 4 8-9" stroke="#fff" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M76 48h28" stroke="#B8432F" stroke-width="4" stroke-linecap="round"/><path d="M98 40l8 8-8 8" stroke="#B8432F" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>' +
+    phone(112, '#FFF1D6') + '<rect x="123" y="30" width="24" height="24" rx="7" fill="#FF8A5B" opacity=".45"/><text x="135" y="72" font-size="9" font-weight="800" text-anchor="middle" fill="#6E5850">new</text>'),
+  send: art(phone(20) + [30, 42, 54].map((y) => '<rect x="29" y="' + y + '" width="6" height="6" rx="2" fill="#2E7458"/><rect x="38" y="' + (y + 1) + '" width="20" height="4" rx="2" fill="#6E5850"/>').join('') +
+    '<path d="M76 48h28" stroke="#B8432F" stroke-width="4" stroke-linecap="round" stroke-dasharray="1 8"/><path d="M98 40l8 8-8 8" stroke="#B8432F" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>' +
+    phone(112) + [30, 42, 54].map((y) => '<rect x="121" y="' + y + '" width="6" height="6" rx="2" fill="none" stroke="#2E7458" stroke-width="1.6"/><rect x="130" y="' + (y + 1) + '" width="20" height="4" rx="2" fill="#6E5850"/>').join('')),
+  get: art(phone(20) + '<rect x="27" y="34" width="32" height="14" rx="4" fill="#E3F2EA"/><path d="M31 41h24" stroke="#2E7458" stroke-width="3" stroke-linecap="round"/>' +
+    '<rect x="70" y="26" width="36" height="46" rx="6" fill="#FFF1D6" stroke="#3B2A2F" stroke-width="3"/><rect x="80" y="21" width="16" height="9" rx="3" fill="#3B2A2F"/><path d="M78 44h20M78 54h14" stroke="#6E5850" stroke-width="3" stroke-linecap="round"/>' +
+    phone(112) + '<rect x="121" y="30" width="28" height="12" rx="4" fill="#FF8A5B"/><path d="M121 52h28M121 60h20" stroke="#6E5850" stroke-width="3" stroke-linecap="round"/>'),
+  home: art(phone(56, '#FFF1D6') + [0, 1, 2].map((r) => [0, 1].map((c) => '<rect x="' + (64 + c * 16) + '" y="' + (24 + r * 16) + '" width="11" height="11" rx="3" fill="' + (r === 2 && c === 1 ? '#FF8A5B' : '#E3D3C6') + '"/>').join('')).join('') +
+    '<path d="M112 70 C 128 64, 130 50, 108 63" stroke="#B8432F" stroke-width="3" fill="none" stroke-linecap="round"/><path d="M104 58l4 6-7 2" stroke="#B8432F" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'),
+};
+const q = (label) => '\u201c' + esc(label) + '\u201d';
+function guide() {
+  const ready = state.phase === 'ready';
+  const steps = (list) => '<ol class="guide-steps">' + list.map((s) => '<li>' + s + '</li>').join('') + '</ol>';
+  // From the welcome screen the reader has a list to get, so that part comes first; numbers follow the order shown.
+  const order = ui.guideGetFirst ? ['get', 'app', 'send', 'home'] : ['app', 'send', 'get', 'home'];
+  const parts = {};
+  const sec = (id, title, body) => { parts[id] = { title, body }; return ''; };
+  const show = (id, n) => '<section class="guide-sec" id="guide-' + id + '" aria-labelledby="guide-' + id + '-h">' + ART[id] + '<h2 id="guide-' + id + '-h"><span class="guide-n" aria-hidden="true">' + n + '</span>' + parts[id].title + '</h2>' + parts[id].body + '</section>';
+  return '<section class="screen setup guide"><div class="step-head">' + backBtn('guide-back') + '<span class="stepn">Help</span></div>' +
+    '<div class="head"><h1>' + esc(COPY.guideTitle) + '</h1><p>' + esc(APP_NAME) + ' has no accounts. Each phone keeps its own list.</p></div>' +
+    '<p class="note" data-testid="no-sync">A shared chore list is a one-time copy. Check-offs, swaps and later changes don\u2019t sync between phones.</p>' +
+    (sec('app', 'Share the app for their own list',
+      steps(['Send them this link. They start fresh with an empty list.', 'They open it, tap ' + q(COPY.welcomeCta) + ' and pick their own chores.']) +
+      '<label class="lbl" for="app-link">Link to ' + esc(APP_NAME) + '</label><input id="app-link" class="input" readonly value="' + esc(appLink()) + '">' +
+      '<p class="ok" id="app-link-msg" role="status"></p><div class="stack"><button class="btn primary" data-action="share-app">Share ' + esc(APP_NAME) + '</button></div>') +
+    sec('send', 'Send a copy of your chore list',
+      steps(['In More, tap ' + q('Share a copy of this setup') + '.', 'Tap ' + q('Copy link') + ', then paste it in a message.', 'They get your home name, first names and chores, as their own copy.']) +
+      (ready ? '<div class="stack"><button class="btn ghost" data-action="share">Share a copy of this setup</button></div>'
+        : '<p class="fine">Set up your household first, then come back here.</p>')) +
+    sec('get', 'Get someone else\u2019s chore list',
+      // Two paths, each numbered on its own. Labels match the app: intro Skip, welcome paste button, More item,
+      // paste sheet, replace confirm (only with a household), then the three setup steps.
+      '<h3 class="guide-path">In the Home Screen app</h3>' +
+      steps(['Press and hold the link they sent and tap ' + q('Copy Link') + '. Don\u2019t open it, or it opens in Safari.',
+        'Open ' + esc(APP_NAME) + ' from your Home Screen. If the intro shows, tap ' + q('Skip') + '.',
+        'Tap ' + q(COPY.welcomeShare) + ' Already have a household? Go to More and tap ' + q('Paste a share link') + ' instead.',
+        'Paste the link and tap ' + q('Use this setup') + '. If you already have a household, tap ' + q('Use the copy') + '.',
+        'Review it: tap ' + q('Continue') + ', ' + q('Next →') + ', then ' + q('Start my week') + '.']) +
+      '<h3 class="guide-path">In Safari</h3>' +
+      steps(['Tap the link they sent. ' + esc(APP_NAME) + ' opens in Safari with their setup. If you already have a household there, tap ' + q('Use the copy') + '.',
+        'Review it: tap ' + q('Continue') + ', ' + q('Next →') + ', then ' + q('Start my week') + '.']) +
+      '<p class="fine">A copy replaces the household on that phone only when you tap ' + q('Start my week') + '. Save a backup first if you want to keep it.</p>' +
+      '<div class="stack"><button class="btn ghost" data-action="paste-share">Paste a share link</button></div>') +
+    sec('home', 'Add ' + esc(APP_NAME) + ' to your Home Screen',
+      '<p class="fine"><b>Do this first, before you set up.</b> A household set up in Safari stays in Safari.</p>' +
+      steps(['Open ' + esc(APP_NAME) + ' in Safari.', 'Tap the ••• button, then tap ' + q('Share') + '. (With the Bottom or Top tab layout, tap the Share button.)',
+        'Scroll down and tap ' + q('Add to Home Screen') + '. Not there? Tap ' + q('Edit Actions') + ' at the bottom and add it.',
+        'Turn on ' + q('Open as Web App') + ', then tap ' + q('Add') + '.', 'Open ' + esc(APP_NAME) + ' from its new Home Screen icon.']) +
+      '<p class="fine"><a href="' + APPLE_HOME_SCREEN_URL + '" target="_blank" rel="noopener">Apple\u2019s steps for adding a website to the Home Screen</a> (needs internet).</p>')) +
+    order.map((id, i) => show(id, i + 1)).join('') +
+    '</section>';
 }
 
 // ---------- sheets ----------
@@ -574,7 +642,7 @@ function sheetHtml() {
 
 // ---------- render ----------
 function render() {
-  const screens = { splash, intro, welcome, setup1, library, setup3, home, people, history: historyScreen };
+  const screens = { splash, intro, welcome, setup1, library, setup3, home, people, history: historyScreen, guide };
   const toast = ui.toast && !ui.sheet ? '<div class="toast' + (ui.toast.fading ? ' fading' : '') + '" role="status"><span>' + esc(ui.toast.text) + '</span>' + (ui.toast.undo ? '<button data-action="undo">Undo</button>' : '') + '</div>' : '';
   const active = document.activeElement && document.activeElement.id;
   $app.innerHTML = screens[ui.screen]() + sheetHtml() + toast;
@@ -735,6 +803,21 @@ const actions = {
   },
   'open-people': () => go('people'),
   'open-history': () => go('history'),
+  'open-guide': (el) => { ui.guideGetFirst = el.dataset.part === 'get'; go('guide'); },
+  'guide-back': () => { if (state.phase === 'ready') { ui.tab = 'more'; go('home'); } else go('welcome'); },
+  'share-app': async () => {
+    const msg = document.getElementById('app-link-msg');
+    const url = appLink();
+    try {
+      if (navigator.share) { await navigator.share({ title: APP_NAME, text: TAGLINE, url }); return; }
+      await navigator.clipboard.writeText(url);
+      msg.textContent = 'Link copied. Paste it in a message.';
+    } catch (e) {
+      if (e && e.name === 'AbortError') return; // closed the share sheet
+      document.getElementById('app-link').select();
+      msg.textContent = 'Select the link above and copy it.';
+    }
+  },
   'close-sub': () => { ui.tab = 'more'; go('home'); },
   'live-share': (el) => {
     const m = state.household.members[+el.dataset.i];

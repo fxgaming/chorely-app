@@ -22,5 +22,7 @@ export const COPY = {
   balanced: 'Everyone\u2019s load is balanced',
   close: (gap) => 'Up to ' + gap + ' min from target',
   freshWeek: 'Fresh week!',
+  guideTitle: 'How to share or get a chore list',
+  guideGetLink: 'Got a chore list from someone? How to get it',
   shareWarning: 'Anyone with this link can see your household name, first names, and chores. It copies the setup once. It does not sync.',
 };
