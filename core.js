@@ -305,7 +305,7 @@ export function toggleTask(state, taskId) {
 /** Hand one task to another member for this week only. */
 export function handOverTask(state, taskId, memberId) {
   const t = state.week.tasks.find((x) => x.id === taskId);
-  if (!t || t.assigneeId === memberId || !state.household.members.some((m) => m.id === memberId)) return state;
+  if (!t || t.done || t.assigneeId === memberId || !state.household.members.some((m) => m.id === memberId)) return state;
   const name = state.household.members.find((m) => m.id === memberId).name;
   return withUndo(state, 'Handed to ' + name, (s) => mapTask(s, taskId, (x) => withFlags({ ...x, assigneeId: memberId, swapped: true }, { moved: 'handover', carried: x.carried })));
 }
@@ -314,7 +314,7 @@ export function handOverTask(state, taskId, memberId) {
 export function swapTasks(state, taskIdA, taskIdB) {
   const a = state.week.tasks.find((x) => x.id === taskIdA);
   const b = state.week.tasks.find((x) => x.id === taskIdB);
-  if (!a || !b || a.assigneeId === b.assigneeId) return state;
+  if (!a || !b || a.done || b.done || a.assigneeId === b.assigneeId) return state;
   return withUndo(state, 'Swapped', (s) => ({
     ...s,
     week: {
@@ -355,10 +355,17 @@ function spread(members, load, target) {
 export function moveOptions(members, chores, choreId) {
   const chore = chores.find((c) => c.id === choreId);
   const target = targets(members, chores);
+  const now = spread(members, loads(members, chores), target);
   return members.map((m, i) => {
-    const after = loads(members, chores.map((c) => (c.id === choreId ? { ...c, assigneeId: m.id } : c)));
-    return { memberId: m.id, current: chore.assigneeId === m.id, total: after[m.id], target: target[m.id], gap: spread(members, after, target), i };
+    const after = loads(members, moveChoreTo(chores, choreId, m.id));
+    const gap = spread(members, after, target);
+    // "Fairest" only when the move leaves the split at least as even as it is now.
+    return { memberId: m.id, current: chore.assigneeId === m.id, total: after[m.id], target: target[m.id], gap, fair: gap <= now + 1e-9, i };
   }).sort((a, b) => a.current - b.current || a.gap - b.gap || a.i - b.i);
+}
+/** Move one chore to a member for every week (pinned). Every other chore keeps its owner. The move sheet's minutes come from this too. */
+export function moveChoreTo(chores, choreId, memberId) {
+  return chores.map((c) => (c.id === choreId ? { ...c, assigneeId: memberId, pinned: true } : c));
 }
 /** Share-weighted targets for this week's tasks. */
 export function weekTargets(state) {
@@ -392,6 +399,7 @@ const assignedMap = (state, tasks) => Object.fromEntries(Object.entries(weekLoad
 export function handOverOptions(state, taskId) {
   const t = state.week.tasks.find((x) => x.id === taskId);
   const ms = state.household.members;
+  if (!t || t.done) return [];
   const target = weekTargets(state);
   return ms.filter((m) => m.id !== t.assigneeId).map((m, i) => {
     const after = assignedMap(state, state.week.tasks.map((x) => (x.id === taskId ? { ...x, assigneeId: m.id } : x)));
@@ -403,7 +411,7 @@ export function tradeOptions(state, taskId) {
   const t = state.week.tasks.find((x) => x.id === taskId);
   const ms = state.household.members;
   const isMember = (id) => ms.some((m) => m.id === id);
-  if (!t || !isMember(t.assigneeId)) return [];
+  if (!t || t.done || !isMember(t.assigneeId)) return [];
   const target = weekTargets(state);
   return state.week.tasks
     .filter((x) => !x.done && !x.letGo && x.assigneeId !== t.assigneeId && x.id !== t.id && isMember(x.assigneeId))
@@ -427,13 +435,35 @@ export function letGoTasks(state, taskIds) {
   }));
 }
 
+/**
+ * A repeated miss that got done once: the oldest open one is checked off and the rest are let go, in one Undo.
+ * Same counting as checking off and letting go one by one, so the streak math is unchanged.
+ */
+export function didOnceLetRestGo(state, taskIds) {
+  const want = new Set(taskIds);
+  const open = state.week.tasks.filter((t) => want.has(t.id) && !t.done && !t.letGo).sort(byDay);
+  if (!open.length) return state;
+  const [first, ...rest] = open;
+  const restIds = new Set(rest.map((t) => t.id));
+  return withUndo(state, rest.length ? 'Did it once · let ' + rest.length + ' go' : 'Checked off', (s) => ({
+    ...s, week: { ...s.week, tasks: s.week.tasks.map((t) => (t.id === first.id ? withFlags({ ...t, done: true }, { moved: t.moved, carried: t.carried }) : restIds.has(t.id) ? { ...t, letGo: true } : t)) },
+  }));
+}
+// Rounds halves away from zero, so +12.5 and -12.5 read as 13 over and 13 under.
+const roundAway = (d) => Math.sign(d) * Math.round(Math.abs(d));
+/** Per person, how far this split is from their target (+ over, - under), rounded; people on target are left out. */
+export function targetGaps(members, st) {
+  return members.map((m) => ({ memberId: m.id, diff: roundAway(st.loads[m.id] - st.targets[m.id]) })).filter((g) => g.diff !== 0);
+}
+
 /** Manual reassignment: pins the chore to a member and updates open tasks this week. */
 export function reassignChore(state, choreId, memberId) {
   const chore = state.household.chores.find((c) => c.id === choreId);
   if (!chore || !state.household.members.some((m) => m.id === memberId)) return state;
   if (chore.assigneeId === memberId && chore.pinned) return state;
-  return withUndo(state, 'Reassigned', (s) => {
-    const chores = s.household.chores.map((c) => (c.id === choreId ? { ...c, assigneeId: memberId, pinned: true } : c));
+  const name = state.household.members.find((m) => m.id === memberId).name;
+  return withUndo(state, 'Moved ' + chore.name + ' to ' + name, (s) => {
+    const chores = moveChoreTo(s.household.chores, choreId, memberId);
     const tasks = s.week.tasks.map((t) => (t.choreId === choreId && !t.done && !t.swapped ? { ...t, assigneeId: memberId } : t));
     return { ...s, household: { ...s.household, chores }, week: { ...s.week, tasks } };
   });
@@ -441,7 +471,7 @@ export function reassignChore(state, choreId, memberId) {
 
 /** Re-run the split. clearPins also drops manual picks. */
 export function rebalance(state, { clearPins = false } = {}) {
-  return withUndo(state, 'Balanced the week', (s) => {
+  return withUndo(state, 'Every-week plan rebalanced', (s) => {
     const base = clearPins ? s.household.chores.map((c) => ({ ...c, pinned: false })) : s.household.chores;
     const chores = splitChores(s.household.members, base);
     return syncWeek({ ...s, household: { ...s.household, chores } });

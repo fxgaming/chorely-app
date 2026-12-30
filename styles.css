@@ -120,7 +120,8 @@ h1, h2, .brand, .stepper .n, .pc .mins { font-family: var(--round); }
 .people-list { display: flex; flex-direction: column; gap: 10px; }
 .person { background: var(--card); border-radius: var(--radius); padding: 10px 12px; display: flex; align-items: center; gap: 10px; }
 .pname { min-height: 44px; flex: 1; min-width: 0; border: 2px solid #FFD5C2; border-radius: 12px; background: #FFFBF8; font-weight: 800; font-size: 1.0625rem; padding: 8px 12px; }
-.pname::placeholder { color: #B79A8C; font-weight: 700; }
+/* Placeholders use the muted brown (over 4.5:1) in a lighter weight than typed names, so they don't read as filled in. */
+.pname::placeholder { color: var(--muted); font-weight: 500; }
 .pname:focus { outline: 3px solid var(--coral-2); outline-offset: 2px; border-color: var(--coral-2); background: #fff; }
 .av { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; color: #fff; font-family: var(--round); font-weight: 700; font-size: 1.25rem; flex: none; }
 .av.sm { width: 30px; height: 30px; border-radius: 10px; font-size: 0.875rem; }
@@ -203,7 +204,7 @@ h1, h2, .brand, .stepper .n, .pc .mins { font-family: var(--round); }
 .tasks { list-style: none; display: flex; flex-direction: column; gap: 8px; }
 .task { display: flex; align-items: center; gap: 4px; background: var(--card); border-radius: 18px; padding: 6px 10px 6px 6px; }
 .check { width: 44px; height: 44px; flex: none; display: grid; place-items: center; }
-.check svg { width: 28px; height: 28px; padding: 4px; border-radius: 10px; border: 2.5px solid #D9C3B5; color: transparent; }
+.check svg { width: 28px; height: 28px; padding: 4px; border-radius: 10px; border: 2.5px solid color-mix(in srgb, var(--muted) 72%, #fff); color: transparent; }
 .task.done .check svg { background: var(--sage); border-color: var(--sage); color: #fff; }
 .task-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; text-align: left; min-height: 48px; }
 .task-main .tx { flex: 1; }
@@ -255,7 +256,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .trade summary::-webkit-details-marker { display: none; }
 .trade summary::after { content: "\203A"; color: var(--muted); font-size: 1.5rem; line-height: 1; transition: transform .15s; }
 .trade[open] summary::after { transform: rotate(90deg); }
-.toast { position: fixed; left: calc(16px + env(safe-area-inset-left, 0px)); right: calc(16px + env(safe-area-inset-right, 0px)); bottom: calc(var(--safe-bottom) + 84px); max-width: 448px; margin: 0 auto; background: var(--ink); color: #fff; border-radius: 16px; padding: 12px 12px 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; z-index: 30; font-weight: 700; box-shadow: 0 10px 30px rgba(0, 0, 0, .2); }
+.toast { position: fixed; left: calc(16px + env(safe-area-inset-left, 0px)); right: calc(16px + env(safe-area-inset-right, 0px)); bottom: max(calc(var(--safe-bottom) + 16px), calc(var(--bar-h, 0px) + 12px)); max-width: 448px; margin: 0 auto; background: var(--ink); color: #fff; border-radius: 16px; padding: 12px 12px 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; z-index: 30; font-weight: 700; box-shadow: 0 10px 30px rgba(0, 0, 0, .2); }
 .toast button { color: #FFD3C4; font-weight: 900; min-height: 44px; padding: 0 10px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .fill { width: 100%; } }
 
@@ -349,3 +350,18 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .guide .step-head { position: sticky; top: 0; z-index: 5; background: var(--bg); margin: calc(-1 * (var(--safe-top) + 16px)) calc(-1 * var(--gr)) 0 calc(-1 * var(--gl)); padding: calc(var(--safe-top) + 12px) var(--gr) 8px var(--gl); box-shadow: 0 6px 10px -8px rgba(59, 42, 47, .25); }
 .guide-sec { scroll-margin-top: calc(var(--safe-top) + 76px); }
 .guide-path { font-size: 1rem; margin: 4px 0 0; color: var(--coral-ink); }
+
+/* v14 */
+.pc .mins { text-align: right; }
+.pc .mins .mins-lbl { display: block; margin: 0; font-size: 0.6875rem; line-height: 1.1; }
+.cchip.done { color: var(--muted); }
+.cchip .ck { display: inline-grid; place-items: center; width: 1.1rem; height: 1.1rem; margin-right: 4px; border-radius: 6px; background: var(--sage); color: #fff; font-size: 0.6875rem; font-weight: 900; vertical-align: -2px; }
+/* Large text: the household name gets the line first; the streak pill shrinks and wraps under it. */
+.home-head { flex-wrap: wrap; row-gap: 6px; }
+.home-head .mini { flex: 1 1 12rem; }
+.streak { flex: 0 1 auto; min-width: 0; white-space: normal; text-align: center; }
+.big-text .hname { white-space: normal; overflow-wrap: anywhere; }
+.big-text .hist summary { flex-direction: column; align-items: flex-start; justify-content: center; padding: 8px 0; gap: 2px; }
+/* v15: toasts sit 12px above whatever bottom bar the screen has (tab bar, or Continue / Next / Start my week).
+   Screens with a sticky action bar keep room under their last control, so a toast never has to cover it. */
+.screen:has(> .bottom.sticky) { padding-bottom: calc(var(--bar-h, 0px) + 92px); }

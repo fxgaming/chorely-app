@@ -20,7 +20,8 @@ export const COPY = {
   welcomeCta: 'Set up my household',
   welcomeShare: 'Have a share link? Paste it to copy a setup.',
   balanced: 'Everyone\u2019s load is balanced',
-  close: (gap) => 'Up to ' + gap + ' min from target',
+  // Not balanced: one neutral line naming each person's distance from target.
+  offTarget: (name, diff) => name + ': ' + Math.abs(diff) + ' min ' + (diff < 0 ? 'under' : 'over') + ' target',
   freshWeek: 'Fresh week!',
   guideTitle: 'How to share or get a chore list',
   guideGetLink: 'Got a chore list from someone? How to get it',

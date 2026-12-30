@@ -1,8 +1,8 @@
 // Chorely UI: renders screens into #app and wires events by delegation.
-import { APP_NAME, TAGLINE, COPY, SHARE_PARAM, STORAGE_KEY } from './config.js';
-import * as C from './core.js';
-import * as S from './store.js';
-import { CHORES as LIBRARY, PACKS, ROOMS, DEFAULT_PACK_ID } from './library.js';
+import { APP_NAME, TAGLINE, COPY, SHARE_PARAM, STORAGE_KEY } from './config.js?v=15';
+import * as C from './core.js?v=15';
+import * as S from './store.js?v=15';
+import { CHORES as LIBRARY, PACKS, ROOMS, DEFAULT_PACK_ID } from './library.js?v=15';
 
 // ---------- helpers ----------
 const $app = document.getElementById('app');
@@ -97,14 +97,22 @@ function newDraft() {
     name: '',
     members: [{ id: 'm1', name: '', share: 1 }, { id: 'm2', name: '', share: 1 }],
     selected: new Map((pack ? pack.choreIds : []).map((id) => [id, libChore(id)])),
+    pack: pack ? pack.id : null,
     pins: {},
     fromShare: false,
   };
 }
 const libChore = (id) => ({ ...LIBRARY.find((c) => c.id === id), assigneeId: null, pinned: false });
 function libState(selected, mode) {
-  return { selected, mode, q: '', room: 'All' };
+  return { selected, mode, q: '', room: 'All', pack: mode === 'setup' ? ui.draft?.pack ?? null : null };
 }
+// Chores taken out in the library this session, with any edited minutes and frequency, so adding them back restores the edits.
+let stash = new Map();
+const libAdd = (id) => stash.get(id) || libChore(id);
+function libRemove(id) { const c = ui.lib.selected.get(id); if (c) stash.set(id, c); ui.lib.selected.delete(id); }
+// A pack-removal Undo restores the whole earlier selection, so it goes stale once the selection changes again.
+function dropPackUndo() { if (ui.toast && ui.toast.packUndo) ui.toast = null; }
+function setPack(id) { ui.lib.pack = id; if (ui.lib.mode === 'setup' && ui.draft) ui.draft.pack = id; }
 
 // ---------- components ----------
 // Avatar text: the name's initial; an unnamed or default "Person N" member shows their number, so defaults never look alike.
@@ -124,27 +132,30 @@ function stepHeader(n, back) {
 }
 const logo = (cls = '') => '<span class="logo ' + cls + '" aria-hidden="true"><svg viewBox="0 0 64 64" width="60%" height="60%"><path d="M10 30 32 12l22 18" fill="none" stroke="#FF7A5C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 28v22a4 4 0 0 0 4 4h24a4 4 0 0 0 4-4V28" fill="#FFF1E8" stroke="#FF7A5C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M23 39.5l6.5 6.5L42 33" fill="none" stroke="#2FA37C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
 
+// One scale for every card on a screen (opts.scale), so equal minutes draw equal bars.
+const barScale = (st, members) => Math.max(1, ...members.map((m) => Math.max(st.targets[m.id], st.loads[m.id]))) * 1.15;
 function fairCard(m, assigned, target, shareTotal, opts = {}) {
-  const scale = Math.max(target, assigned, 1) * 1.15;
+  const scale = opts.scale || Math.max(target, assigned, 1) * 1.15;
   const w = Math.min(100, (assigned / scale) * 100);
   const mark = Math.min(100, (target / scale) * 100);
   const doneW = opts.done != null ? Math.min(100, (opts.done / scale) * 100) : null;
   const shareWord = m.share === 1 ? 'Full share' : 'Half share';
   return '<div class="pc">' +
     '<div class="pc-top">' + avatar(m) + '<div class="nm"><b>' + esc(m.name) + '</b><small>' + shareWord + ' · target ' + fmtMin(target) + ' min</small></div>' +
-    '<div class="mins">' + fmtMin(assigned) + '<small>' + (opts.done != null ? ' min' : ' min/wk') + '</small></div></div>' +
+    '<div class="mins">' + fmtMin(assigned) + '<small>' + (opts.done != null ? ' min' : ' min/wk') + '</small><small class="mins-lbl">assigned</small></div></div>' +
     '<div class="bar" role="img" aria-label="' + esc(m.name) + ': ' + fmtMin(assigned) + ' minutes assigned, target ' + fmtMin(target) + '">' +
     '<i class="load" style="width:' + w + '%;background:' + colorOf(m.id) + '33"></i>' +
     (doneW != null ? '<i class="done" style="width:' + doneW + '%;background:' + colorOf(m.id) + '"></i>' : '<i class="done" style="width:' + w + '%;background:' + colorOf(m.id) + '"></i>') +
     '<b class="mark" style="left:' + mark + '%"></b></div>' +
-    (opts.done != null ? '<p class="pc-line">This week: ' + fmtMin(opts.done) + ' of ' + fmtMin(assigned) + ' min done · ' + fmtMin(Math.max(0, assigned - opts.done)) + ' to go</p>' : '') +
+    (opts.done != null ? '<p class="pc-line">' + fmtMin(opts.done) + ' min done</p>' : '') +
     (opts.chips || '') + '</div>';
 }
 // One line of move/trade math: the receiver's new total against their target.
 const totalLine = (total, target, when, lower = false) => (lower ? 'would have ' : 'Would have ') + fmtMin(total) + ' min ' + when + ' · target ' + fmtMin(target);
-function statusCard(st, when = 'a week') {
+function statusCard(st, when = 'a week', members = []) {
+  const off = C.targetGaps(members, st).map((g) => COPY.offTarget(members.find((m) => m.id === g.memberId).name, g.diff)).join(' · ');
   return '<div class="status ' + (st.balanced ? 'ok' : 'close') + '" role="status"><span class="st-ic" aria-hidden="true">⚖️</span><div><b>' +
-    (st.balanced ? COPY.balanced : COPY.close(st.gap)) + '</b><small>' + fmtMin(st.total) + ' min ' + when + ' · the dark mark is each person\u2019s target</small></div></div>';
+    (st.balanced || !off ? COPY.balanced : esc(off)) + '</b><small>' + fmtMin(st.total) + ' min ' + when + ' · the dark mark is each person\u2019s target</small></div></div>';
 }
 
 // ---------- screens ----------
@@ -297,16 +308,16 @@ function library() {
   const L = ui.lib;
   const setup = L.mode === 'setup';
   const packs = PACKS.map((p) => {
-    const on = p.choreIds.length && p.choreIds.every((id) => L.selected.has(id));
+    const on = L.pack === p.id;
     return '<button class="pack ' + (on ? 'on' : '') + '" data-action="toggle-pack" data-id="' + esc(p.id) + '" aria-pressed="' + on + '"><b>' + esc(p.name) + '</b><small>' + p.choreIds.length + ' chores</small></button>';
   }).join('');
-  return '<section class="screen library">' + (setup ? stepHeader(2, 'back-setup1') : '<div class="step-head">' + backBtn('close-library') + '<span class="stepn">Chores</span></div>') +
+  return '<section class="screen library">' + (setup ? stepHeader(2, 'back-setup1') : '<div class="step-head">' + backBtn('leave-library') + '<span class="stepn">Chores</span></div>') +
     '<div class="head"><h1>' + (setup ? 'Pick your chores' : 'Your chores') + '</h1>' + headSub('Tap to add from the library, or start with a pack.') + '</div>' +
     '<div class="search"><span aria-hidden="true">🔍</span><label class="sr" for="lib-q">Search chores</label><input id="lib-q" type="search" data-field="lib-q" placeholder="Search chores" value="' + esc(L.q) + '" autocomplete="off"></div>' +
     '<div class="chips" role="group" aria-label="Filter by room">' + ['All', ...ROOMS].map((r) => '<button class="chip ' + (L.room === r ? 'on' : '') + '" data-action="room" data-room="' + esc(r) + '" aria-pressed="' + (L.room === r) + '">' + (r === 'All' ? '' : (ROOM_ICON[r] || '') + ' ') + esc(r) + '</button>').join('') + '</div>' +
     '<p class="lbl">Starter packs</p><div class="packs">' + packs + '</div>' +
     '<div class="grid" id="lib-grid">' + libraryGrid() + '</div>' +
-    '<div class="bottom sticky"><div class="next-bar"><div class="tot" id="lib-tot" aria-live="polite">' + libraryTotals() + '</div><button class="btn small" data-action="' + (setup ? 'setup-next2' : 'save-library') + '"' + (L.selected.size ? '' : ' disabled') + '>' + (setup ? 'Next →' : 'Save') + '</button></div></div></section>';
+    '<div class="bottom sticky"><div class="next-bar"><div class="tot" id="lib-tot" aria-live="polite">' + libraryTotals() + '</div><button class="btn small" data-action="' + (setup ? 'setup-next2' : 'leave-library') + '"' + (L.selected.size ? '' : ' disabled') + '>' + (setup ? 'Next →' : 'Done') + '</button></div></div></section>';
 }
 
 // Draft chores carry manual picks (pins) and, for a share-link copy, the sender's owners.
@@ -328,8 +339,8 @@ function setup3() {
   const st = C.balanceStatus(d.members, chores);
   return '<section class="screen split">' + stepHeader(3, 'back-setup2') +
     '<div class="head"><h1>Here\u2019s your fair split</h1>' + headSub('Balanced by minutes and each person\u2019s share. Tap a chore to move it.') + '</div>' +
-    statusCard(st) +
-    d.members.map((m) => fairCard(m, st.loads[m.id], st.targets[m.id], st.total, { chips: chipsFor(chores, m.id, 'draft-move') })).join('') +
+    statusCard(st, 'a week', d.members) +
+    d.members.map((m) => fairCard(m, st.loads[m.id], st.targets[m.id], st.total, { scale: barScale(st, d.members), chips: chipsFor(chores, m.id, 'draft-move') })).join('') +
     (Object.keys(d.pins).length || Object.keys(d.owners || {}).length ? '<button class="btn ghost" data-action="draft-balance">Balance the week</button>' : '') +
     '<p class="fine">Weeks start on Monday.</p>' +
     '<div class="bottom sticky"><button class="btn primary" data-action="start-week">Start my week</button></div></section>';
@@ -361,9 +372,9 @@ function missedRows(tasks) {
     const c = choreOf(g[0].choreId);
     if (!c) return '';
     const m = { id: g[0].assigneeId, name: memberName(g[0].assigneeId) };
-    const last = g[g.length - 1];
+    const oldest = g[0];
     return '<li class="task group" data-testid="missed-group"><span class="count" aria-hidden="true">×' + g.length + '</span>' +
-      '<button class="task-main" data-action="task-sheet" data-id="' + esc(last.id) + '"><span class="tic" aria-hidden="true">' + choreIcon(c) + '</span><span class="tx"><b>' + esc(c.name) + '</b><small>Missed ' + g.length + ' times · ' + g.map((t) => C.DAY_NAMES[t.day]).join(', ') + '</small></span>' + avatar(m, 'sm') + '</button>' +
+      '<button class="task-main" data-action="task-sheet" data-id="' + esc(oldest.id) + '" data-group="' + esc(g.map((t) => t.id).join(' ')) + '"><span class="tic" aria-hidden="true">' + choreIcon(c) + '</span><span class="tx"><b>' + esc(c.name) + '</b><small>Missed ' + g.length + ' times · ' + g.map((t) => C.DAY_NAMES[t.day]).join(', ') + '</small></span>' + avatar(m, 'sm') + '</button>' +
       letGoBtn(g.map((t) => t.id), 'Let go of all ' + g.length + ' ' + c.name) + '</li>';
   }).join('');
 }
@@ -445,8 +456,9 @@ function weekChips(memberId) {
     const c = choreOf(g[0].choreId);
     if (!c) return '';
     const open = g.find((t) => !t.done) || g[0];
+    const allDone = g.every((t) => t.done);
     const moved = g.some((t) => t.swapped) ? (g.some((t) => t.moved === 'handover') ? ' · handed over' : g.some((t) => t.moved === 'trade') ? ' · swapped' : ' · moved') : '';
-    return '<button class="cchip" data-action="task-sheet" data-id="' + esc(open.id) + '">' + choreIcon(c, 'inline') + esc(c.name) + (g.length > 1 ? ' ×' + g.length : '') + moved + (g.some((t) => t.carried) ? ' · carried over' : '') + '</button>';
+    return '<button class="cchip' + (allDone ? ' done' : '') + '" data-action="task-sheet" data-id="' + esc(open.id) + '">' + (allDone ? '<span class="ck" aria-hidden="true">✓</span><span class="sr">Done: </span>' : '') + choreIcon(c, 'inline') + esc(c.name) + (g.length > 1 ? ' ×' + g.length : '') + moved + (g.some((t) => t.carried) ? ' · carried over' : '') + '</button>';
   }).join('') + '</div>';
 }
 function splitTab() {
@@ -456,16 +468,16 @@ function splitTab() {
     [['week', 'This week'], ['plan', 'Every week']].map(([v, l]) => '<button class="' + ((plan ? 'plan' : 'week') === v ? 'on' : '') + '" data-action="split-view" data-view="' + v + '" aria-pressed="' + ((plan ? 'plan' : 'week') === v) + '">' + l + '</button>').join('') + '</div>';
   if (plan) {
     const st = C.balanceStatus(members, chores);
-    return '<div class="tab-body"><div class="today-head"><h1>Fair split</h1><p>The every-week plan: who usually does each chore.</p></div>' + toggle + statusCard(st) +
-      members.map((m) => fairCard(m, st.loads[m.id], st.targets[m.id], st.total, { chips: chipsFor(chores, m.id, 'chore-move') })).join('') +
-      '<div class="row-btns"><button class="btn ghost" data-action="balance">Balance the week</button><button class="btn ghost" data-action="open-library">Edit chores</button></div>' +
+    return '<div class="tab-body"><div class="today-head"><h1>Fair split</h1><p>The every-week plan: who usually does each chore.</p></div>' + toggle + statusCard(st, 'a week', members) +
+      members.map((m) => fairCard(m, st.loads[m.id], st.targets[m.id], st.total, { scale: barScale(st, members), chips: chipsFor(chores, m.id, 'chore-move') })).join('') +
+      '<div class="stack"><button class="btn ghost" data-action="balance">Rebalance every-week plan</button><button class="btn ghost" data-action="open-library">Edit chores</button></div>' +
       '<p class="fine">Tap a chore to move it to someone else for every week. To trade just once, tap it in Today or Week.</p></div>';
   }
   // This week, after hand-overs, trades, carry-overs and let-go chores. Banner, minutes and owners share one source.
   const wb = C.weekBalance(state);
-  return '<div class="tab-body"><div class="today-head"><h1>Fair split</h1><p>This week\u2019s chores, after any hand-overs and trades.</p></div>' + toggle + statusCard(wb, 'this week') +
-    members.map((m) => fairCard(m, wb.loads[m.id], wb.targets[m.id], wb.total, { done: wb.done[m.id], chips: weekChips(m.id) })).join('') +
-    '<div class="row-btns"><button class="btn ghost" data-action="balance">Balance the week</button><button class="btn ghost" data-action="open-library">Edit chores</button></div>' +
+  return '<div class="tab-body"><div class="today-head"><h1>Fair split</h1><p>This week\u2019s chores, after any hand-overs and trades.</p></div>' + toggle + statusCard(wb, 'this week', members) +
+    members.map((m) => fairCard(m, wb.loads[m.id], wb.targets[m.id], wb.total, { scale: barScale(wb, members), done: wb.done[m.id], chips: weekChips(m.id) })).join('') +
+    '<div class="row-btns"><button class="btn ghost" data-action="open-library">Edit chores</button></div>' +
     '<p class="fine">Tap a chore to hand it over or trade it this week. To change who does it every week, use Every week.</p></div>';
 }
 function moreTab() {
@@ -604,7 +616,7 @@ function sheetHtml() {
     inner = '<h2 id="sheet-title" class="with-icon">' + choreIcon(c, 'head') + '<span>Move ' + esc(c.name) + '</span></h2><p>For every week. Fairest choice first.</p><div class="choices">' +
       opts.map((o, k) => {
         const m = byId.get(o.memberId);
-        return '<button class="choice ' + (o.current ? 'on' : '') + '" data-action="move-to" data-id="' + esc(m.id) + '">' + avatar(m, 'sm') + '<b>' + esc(m.name) + (o.current ? ' <em class="tag">Has it now</em>' : k === 0 ? ' <em class="tag best">Fairest</em>' : '') + '</b><span>' +
+        return '<button class="choice ' + (o.current ? 'on' : '') + '" data-action="move-to" data-id="' + esc(m.id) + '">' + avatar(m, 'sm') + '<b>' + esc(m.name) + (o.current ? ' <em class="tag">Has it now</em>' : k === 0 && o.fair ? ' <em class="tag best">Fairest</em>' : '') + '</b><span>' +
           totalLine(o.total, o.target, 'a week') + '</span></button>';
       }).join('') + '</div><div class="stack"><button class="btn ghost" data-action="close-sheet">Cancel</button></div>';
   } else if (s.kind === 'task') {
@@ -612,14 +624,20 @@ function sheetHtml() {
     const c = t && choreOf(t.choreId);
     if (!t || !c) { ui.sheet = null; return ''; }
     const isMember = state.household.members.some((m) => m.id === t.assigneeId);
-    const others = isMember ? state.household.members.filter((m) => m.id !== t.assigneeId) : [];
-    const ho = isMember ? C.handOverOptions(state, t.id) : [];
+    // A grouped missed row: this sheet is about the oldest open one, out of the group's open misses.
+    const group = (s.group || []).map((id) => state.week.tasks.find((x) => x.id === id)).filter((x) => x && !x.done && !x.letGo);
+    const grouped = group.length > 1 && group[0].id === t.id;
+    // Done chores can't be handed over or traded.
+    const others = isMember && !t.done ? state.household.members.filter((m) => m.id !== t.assigneeId) : [];
+    const ho = others.length ? C.handOverOptions(state, t.id) : [];
     const trade = C.tradeOptions(state, t.id);
     const mOf = (id) => state.household.members.find((m) => m.id === id);
-    inner = '<h2 id="sheet-title" class="with-icon">' + choreIcon(c, 'head') + '<span>' + esc(c.name) + '</span></h2><p>' + DAY_LONG[t.day] + ' · ' + t.minutes + ' min · ' + esc(memberName(t.assigneeId)) + '</p>' +
+    inner = '<h2 id="sheet-title" class="with-icon">' + choreIcon(c, 'head') + '<span>' + esc(c.name) + '</span></h2><p>' + DAY_LONG[t.day] + (grouped ? ', 1 of ' + group.length + ' missed' : '') + ' · ' + t.minutes + ' min · ' + esc(memberName(t.assigneeId)) + '</p>' +
       (t.letGo ? '<p class="note">Let go. It doesn\u2019t count as done. Check it off if it got done after all.</p>' : '') +
+      (grouped ? '<div class="stack"><button class="btn primary" data-action="toggle-task" data-id="' + esc(t.id) + '" data-close="1">Check off ' + DAY_LONG[t.day] + '</button>' +
+        '<button class="btn ghost" data-action="did-once" data-ids="' + esc(group.map((x) => x.id).join(' ')) + '">Did it once, let the rest go</button></div>' :
       '<div class="stack"><button class="btn ' + (t.done ? 'ghost' : 'primary') + '" data-action="toggle-task" data-id="' + esc(t.id) + '" data-close="1">' + (t.done ? 'Mark not done' : 'Check off') + '</button>' +
-      (!t.done && !t.letGo && t.day < C.todayIndex(state, todayIso()) ? '<button class="btn ghost" data-action="let-go" data-ids="' + esc(t.id) + '" data-close="1">Let it go</button>' : '') + '</div>' +
+      (!t.done && !t.letGo && t.day < C.todayIndex(state, todayIso()) ? '<button class="btn ghost" data-action="let-go" data-ids="' + esc(t.id) + '" data-close="1">Let it go</button>' : '') + '</div>') +
       (others.length ? '<p class="lbl">Hand it over this week · fairest first</p><div class="choices">' + ho.map((o, k) => { const m = mOf(o.memberId);
         return '<button class="choice" data-action="hand-over" data-id="' + esc(m.id) + '">' + avatar(m, 'sm') + '<b>' + esc(m.name) + (k === 0 ? ' <em class="tag best">Fairest</em>' : '') + '</b><span>' + totalLine(o.total, o.target, 'this week') + '</span></button>'; }).join('') + '</div>' : '') +
       (trade.length ? '<details class="trade"><summary>Or trade for one of theirs · fairest first</summary><div class="choices">' + trade.slice(0, 40).map((o, k) => {
@@ -649,6 +667,7 @@ function render() {
   saveDraftNow();
   document.title = APP_NAME;
   fitBottomBar();
+  syncSheetHistory();
   if (ui.screen === 'intro') introMount();
   if (ui.sheet && !ui.sheet.focused) {
     ui.sheet.focused = true;
@@ -695,24 +714,58 @@ function saveDraftNow() {
 }
 // After resuming, the note takes the subtitle's place, so the form doesn't move down under the fixed Continue bar.
 const headSub = (text) => (ui.resumed && ui.resumed === ui.screen ? '<p class="resumed" role="status">Picked up where you left off. <button class="link inline" data-action="start-fresh">Start fresh</button></p>' : '<p>' + text + '</p>');
-const go = (screen) => { if (ui.resumed && screen !== ui.resumed) ui.resumed = null; ui.screen = screen; ui.sheet = null; render(); window.scrollTo(0, 0); };
+const go = (screen) => { if (ui.resumed && screen !== ui.resumed) ui.resumed = null; if (ui.toast && ui.toast.undoFn && screen !== ui.screen) ui.toast = null; ui.screen = screen; ui.sheet = null; render(); window.scrollTo(0, 0); };
 
 let lastToggle = { id: null, t: 0 };
+// Library edits as the household's chores, or null when nothing changed (same chores, minutes, frequency, names, rooms).
+function libraryEdits() {
+  if (!ui.lib || ui.lib.mode !== 'manage' || !ui.lib.selected.size) return null;
+  const key = (c) => [c.id, c.name, c.room, c.minutes, c.timesPerWeek].join('|');
+  const next = [...ui.lib.selected.values()];
+  const now = state.household.chores;
+  const same = next.length === now.length && next.map(key).sort().join('\n') === now.map(key).sort().join('\n');
+  return same ? null : next;
+}
+// A move in the preview freezes everyone else's chores; changing the people re-splits them (a share-link copy keeps the sender's owners).
+function unfreeze(d) { if (d && !d.fromShare) d.owners = {}; }
+function leaveLibrary() {
+  if (ui.screen !== 'library' || !ui.lib || ui.lib.mode !== 'manage') return;
+  const chores = libraryEdits();
+  ui.lib = null; ui.screen = 'home'; ui.sheet = null;
+  if (chores) commitWithUndo(C.setChores(state, chores, 'Chores updated'));
+  else render();
+  window.scrollTo(0, 0);
+}
+// In More > Chores an open sheet (edit minutes, add your own) has its own history entry, so the first Back closes just the sheet.
+let skipPop = false;
+function syncSheetHistory() {
+  const libSheet = ui.screen === 'library' && ui.lib && ui.lib.mode === 'manage' && !!ui.sheet;
+  const st = history.state && history.state.chorely;
+  try {
+    if (libSheet && st !== 'sheet') history.pushState({ chorely: 'sheet' }, '');
+    else if (!libSheet && st === 'sheet' && !skipPop) { skipPop = true; history.back(); }
+  } catch { /* not allowed */ }
+}
+window.addEventListener('popstate', () => {
+  if (skipPop) { skipPop = false; return; }
+  if (ui.screen === 'library' && ui.sheet) { ui.sheet = null; render(); return; }
+  leaveLibrary();
+});
 // ---------- actions ----------
 const actions = {
   'intro-next': () => (ui.introIdx < COPY.intro.length - 1 ? introGo(ui.introIdx + 1) : go('welcome')),
   'intro-go': (el) => introGo(+el.dataset.i),
   'to-welcome': () => go('welcome'),
-  'start-setup': () => { ui.draft = ui.draft || newDraft(); go('setup1'); },
-  'people-plus': () => { const d = ui.draft; if (d.members.length < C.MAX_MEMBERS) { const n = d.members.length + 1; d.members.push({ id: nextMemberId(d.members), name: '', share: 1 }); render(); } },
-  'people-minus': () => { if (ui.draft.members.length > C.MIN_MEMBERS) { const gone = ui.draft.members.pop(); for (const k in ui.draft.pins) if (ui.draft.pins[k] === gone.id) delete ui.draft.pins[k]; render(); } },
+  'start-setup': () => { if (!ui.draft) { ui.draft = newDraft(); stash = new Map(); } go('setup1'); },
+  'people-plus': () => { const d = ui.draft; unfreeze(d); if (d.members.length < C.MAX_MEMBERS) { const n = d.members.length + 1; d.members.push({ id: nextMemberId(d.members), name: '', share: 1 }); render(); } },
+  'people-minus': () => { unfreeze(ui.draft); if (ui.draft.members.length > C.MIN_MEMBERS) { const gone = ui.draft.members.pop(); for (const k in ui.draft.pins) if (ui.draft.pins[k] === gone.id) delete ui.draft.pins[k]; render(); } },
   'share-help': () => {
     ui.sheet = { kind: 'info', title: 'Full and Half', html: '<p>Chores are split by the minutes they take. Full does a full share. Half does half as much as a Full person, not half of all the chores.</p>' +
       '<p class="example"><b>Example:</b> 150 minutes of chores a week, one person on Full and one on Half. Full gets 100 minutes, Half gets 50.</p>' +
       '<p>You can change this anytime in More \u203a Household &amp; people.</p>' };
     render();
   },
-  'set-share': (el) => { ui.draft.members[+el.dataset.i].share = +el.dataset.share; render(); },
+  'set-share': (el) => { unfreeze(ui.draft); ui.draft.members[+el.dataset.i].share = +el.dataset.share; render(); },
   'setup-next1': () => {
     const d = ui.draft;
     d.members.forEach((m, i) => { m.name = S.cleanText(m.name, 24) || (i === 0 ? 'Me' : 'Person ' + (i + 1)); });
@@ -723,16 +776,27 @@ const actions = {
   'back-setup2': () => { ui.lib = libState(ui.draft.selected, 'setup'); go('library'); },
   'toggle-chore': (el) => {
     const id = el.dataset.id;
-    const sel = ui.lib.selected;
-    if (sel.has(id)) sel.delete(id);
-    else sel.set(id, libChore(id));
+    dropPackUndo();
+    if (ui.lib.selected.has(id)) libRemove(id);
+    else ui.lib.selected.set(id, libAdd(id));
     render();
   },
+  // A pack adds its chores and becomes the outlined one. A second tap on it takes them out again, with Undo.
   'toggle-pack': (el) => {
     const p = PACKS.find((x) => x.id === el.dataset.id);
-    const sel = ui.lib.selected;
-    const all = p.choreIds.every((id) => sel.has(id));
-    for (const id of p.choreIds) all ? sel.delete(id) : sel.has(id) || sel.set(id, libChore(id));
+    const L = ui.lib;
+    if (L.pack === p.id) {
+      const before = new Map(L.selected);
+      const stashBefore = new Map(stash);
+      const n = p.choreIds.filter((id) => L.selected.has(id)).length;
+      p.choreIds.forEach(libRemove);
+      setPack(null);
+      ui.toast = { text: 'Removed ' + p.name + ' pack (' + n + ' chore' + (n === 1 ? '' : 's') + ')', undo: true, packUndo: true, undoFn: () => { L.selected.clear(); before.forEach((v, k) => L.selected.set(k, v)); stash = stashBefore; setPack(p.id); } };
+    } else {
+      dropPackUndo();
+      for (const id of p.choreIds) if (!L.selected.has(id)) L.selected.set(id, libAdd(id));
+      setPack(p.id);
+    }
     render();
   },
   room: (el) => { ui.lib.room = el.dataset.room; render(); },
@@ -759,8 +823,18 @@ const actions = {
   'move-to': (el) => {
     const s = ui.sheet;
     ui.sheet = null;
-    if (s.scope === 'draft') { ui.draft.pins[s.choreId] = el.dataset.id; render(); }
-    else commitWithUndo(C.reassignChore(state, s.choreId, el.dataset.id));
+    if (s.scope === 'draft') {
+      // Move only this chore: everyone else keeps what they have now ("Balance the week" re-splits the rest).
+      const d = ui.draft;
+      const before = { pins: { ...d.pins }, owners: { ...(d.owners || {}) } };
+      const after = C.moveChoreTo(draftSplit(), s.choreId, el.dataset.id);
+      d.owners = Object.fromEntries(after.filter((c) => !c.pinned && c.assigneeId).map((c) => [c.id, c.assigneeId]));
+      d.pins = { ...d.pins, [s.choreId]: el.dataset.id };
+      const c = after.find((x) => x.id === s.choreId);
+      const m = d.members.find((x) => x.id === el.dataset.id);
+      ui.toast = { text: 'Moved ' + c.name + ' to ' + m.name, undo: true, undoFn: () => { d.pins = before.pins; d.owners = before.owners; } };
+      render();
+    } else commitWithUndo(C.reassignChore(state, s.choreId, el.dataset.id));
   },
   'draft-balance': () => { ui.draft.pins = {}; ui.draft.owners = {}; render(); },
   'cancel-share': () => { S.clearDraft(localStorage); ui.draft = null; ui.lib = null; ui.tab = 'today'; ui.toast = { text: 'Kept your household.' }; go('home'); },
@@ -788,18 +862,28 @@ const actions = {
   'recap-carry': (el) => commitWithUndo(C.carryOver(state, el.dataset.id, todayIso())),
   'recap-dismiss': () => commit(C.dismissRecap(state)),
   'split-view': (el) => { ui.splitView = el.dataset.view; render(); },
-  'start-fresh': () => { S.clearDraft(localStorage); ui.draft = newDraft(); ui.lib = null; ui.resumed = null; go('setup1'); },
-  'task-sheet': (el) => { ui.sheet = { kind: 'task', taskId: el.dataset.id }; render(); },
+  'start-fresh': () => { S.clearDraft(localStorage); stash = new Map(); ui.draft = newDraft(); ui.lib = null; ui.resumed = null; go('setup1'); },
+  'task-sheet': (el) => { ui.sheet = { kind: 'task', taskId: el.dataset.id, group: el.dataset.group ? el.dataset.group.split(' ') : null }; render(); },
   'hand-over': (el) => { const id = ui.sheet.taskId; ui.sheet = null; commitWithUndo(C.handOverTask(state, id, el.dataset.id)); },
   trade: (el) => { const id = ui.sheet.taskId; ui.sheet = null; commitWithUndo(C.swapTasks(state, id, el.dataset.id)); },
-  undo: () => { ui.toast = null; commit(C.undo(state), { toast: { text: 'Undone' } }); },
+  undo: () => {
+    const t = ui.toast;
+    ui.toast = null;
+    if (t && t.undoFn) { t.undoFn(); ui.toast = { text: 'Undone' }; render(); return; } // setup and library edits that aren't saved yet
+    commit(C.undo(state), { toast: { text: 'Undone' } });
+  },
+  'did-once': (el) => { ui.sheet = null; commitWithUndo(C.didOnceLetRestGo(state, el.dataset.ids.split(' '))); },
   balance: () => commitWithUndo(C.rebalance(state, { clearPins: true })),
-  'open-library': () => { ui.lib = libState(new Map(state.household.chores.map((c) => [c.id, { ...c }])), 'manage'); go('library'); },
-  'close-library': () => { ui.lib = null; go('home'); },
-  'save-library': () => {
-    const chores = [...ui.lib.selected.values()];
-    ui.lib = null; ui.screen = 'home';
-    commitWithUndo(C.setChores(state, chores, 'Chores saved'));
+  // More > Chores saves on every way out (the arrow, Done, browser Back, closing the app); no prompt.
+  'open-library': () => {
+    stash = new Map();
+    ui.lib = libState(new Map(state.household.chores.map((c) => [c.id, { ...c }])), 'manage');
+    try { history.pushState({ chorely: 'library' }, ''); } catch { /* not allowed */ }
+    go('library');
+  },
+  'leave-library': () => {
+    leaveLibrary();
+    if (history.state && history.state.chorely === 'library') history.back(); // drop our entry; popstate then finds home and does nothing
   },
   'open-people': () => go('people'),
   'open-history': () => go('history'),
@@ -915,11 +999,13 @@ $app.addEventListener('click', (e) => {
   const fn = actions[el.dataset.action];
   if (fn) { e.preventDefault(); fn(el); }
 });
+const liveAvatar = (input, m) => { const av = input.closest('.person')?.querySelector('.av'); if (av) av.textContent = avatarText(m); };
 $app.addEventListener('input', (e) => {
   const el = e.target;
   switch (el.dataset.field) {
     case 'home-name': ui.draft.name = el.value; saveDraftNow(); break;
-    case 'member-name': ui.draft.members[+el.dataset.i].name = el.value; saveDraftNow(); break;
+    case 'member-name': ui.draft.members[+el.dataset.i].name = el.value; saveDraftNow(); liveAvatar(el, ui.draft.members[+el.dataset.i]); break;
+    case 'live-member-name': { const m = state.household.members.find((x) => x.id === el.dataset.id); if (m) liveAvatar(el, { ...m, name: el.value }); break; }
     case 'lib-q':
       ui.lib.q = el.value;
       document.getElementById('lib-grid').innerHTML = libraryGrid();
@@ -989,7 +1075,10 @@ function checkRollover() {
   return false;
 }
 setInterval(() => { if (document.visibilityState !== 'hidden') checkRollover(); }, 30000);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkRollover(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') checkRollover();
+  else { const chores = libraryEdits(); if (chores) { state = C.setChores(state, chores, 'Chores updated'); persist(); ui.lib.selected = new Map(state.household.chores.map((c) => [c.id, { ...c }])); } }
+});
 window.addEventListener('pageshow', checkRollover);
 
 // ---------- boot ----------

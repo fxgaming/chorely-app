@@ -1,7 +1,7 @@
 // Persistence and validation at the boundary: localStorage, backup files, share links.
-import { STORAGE_KEY, SHARE_PARAM, APP_NAME } from './config.js';
-import { ICON_IDS, GENERIC_ICON } from './chore-icon-ids.js';
-import { MAX_MEMBERS, MIN_MEMBERS, MAX_CHORES, RECAP_MAX, weekStartOf, emptyState, splitChores, buildWeekTasks } from './core.js';
+import { STORAGE_KEY, SHARE_PARAM, APP_NAME } from './config.js?v=15';
+import { ICON_IDS, GENERIC_ICON } from './chore-icon-ids.js?v=15';
+import { MAX_MEMBERS, MIN_MEMBERS, MAX_CHORES, RECAP_MAX, weekStartOf, emptyState, splitChores, buildWeekTasks } from './core.js?v=15';
 
 const NAME_MAX = 24;
 const KNOWN_ICONS = new Set(ICON_IDS);
