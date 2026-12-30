@@ -1,7 +1,7 @@
 // Persistence and validation at the boundary: localStorage, backup files, share links.
-import { STORAGE_KEY, SHARE_PARAM, APP_NAME } from './config.js?v=15';
-import { ICON_IDS, GENERIC_ICON } from './chore-icon-ids.js?v=15';
-import { MAX_MEMBERS, MIN_MEMBERS, MAX_CHORES, RECAP_MAX, weekStartOf, emptyState, splitChores, buildWeekTasks } from './core.js?v=15';
+import { STORAGE_KEY, SHARE_PARAM, APP_NAME } from './config.js?v=16';
+import { ICON_IDS, GENERIC_ICON } from './chore-icon-ids.js?v=16';
+import { MAX_MEMBERS, MIN_MEMBERS, MAX_CHORES, RECAP_MAX, weekStartOf, emptyState, splitChores, buildWeekTasks } from './core.js?v=16';
 
 const NAME_MAX = 24;
 const KNOWN_ICONS = new Set(ICON_IDS);
@@ -39,7 +39,8 @@ export function validMember(m) {
   if (!m || !isId(m.id)) return null;
   const name = cleanText(m.name, NAME_MAX);
   if (!name || (m.share !== 1 && m.share !== 0.5)) return null;
-  return { id: m.id, name, share: m.share };
+  // v16: everyone gets an equal share. Old Half (0.5) still loads, as an equal share; the saved format keeps share: 1.
+  return { id: m.id, name, share: 1 };
 }
 
 export function validChore(c, memberIds) {
@@ -146,7 +147,7 @@ const countOf = (x) => (Array.isArray(x) ? x.length : 0);
 export function loadStateChecked(storage, todayIso) {
   let text = null;
   try { text = storage.getItem(STORAGE_KEY); } catch { /* storage blocked */ }
-  if (!text) return { state: emptyState(todayIso), problem: null, lost: null };
+  if (!text) return { state: emptyState(todayIso), problem: null, lost: null, hadHalf: false };
   let raw = null;
   let state = null;
   try { raw = JSON.parse(text); state = validateState(raw, todayIso); } catch { /* unreadable */ }
@@ -164,7 +165,12 @@ export function loadStateChecked(storage, todayIso) {
   if (problem) {
     try { if (storage.getItem(ORIGINAL_KEY) == null) storage.setItem(ORIGINAL_KEY, text); } catch { /* best effort */ }
   }
-  return { state: state || emptyState(todayIso), problem, lost };
+  return { state: state || emptyState(todayIso), problem, lost, hadHalf: !!state && state.phase === 'ready' && hadHalfShare(raw) };
+}
+/** True when saved data (state, backup state or draft) had a v15 Half share (0.5), now loaded as equal. */
+export function hadHalfShare(raw) {
+  const ms = raw && isObj(raw.household) && Array.isArray(raw.household.members) ? raw.household.members : raw && Array.isArray(raw.members) ? raw.members : [];
+  return ms.some((m) => isObj(m) && m.share === 0.5);
 }
 export function loadState(storage, todayIso) {
   return loadStateChecked(storage, todayIso).state;
@@ -208,7 +214,7 @@ export function loadDraft(storage) {
   try { raw = JSON.parse(storage.getItem(DRAFT_KEY) || 'null'); } catch { return null; }
   if (!isObj(raw) || raw.v !== 1 || !Array.isArray(raw.members)) return null;
   const members = raw.members.slice(0, MAX_MEMBERS).filter((m) => isObj(m) && isId(m.id) && (m.share === 1 || m.share === 0.5))
-    .map((m) => ({ id: m.id, name: typeof m.name === 'string' ? clipText(m.name.replace(/[\u0000-\u001f\u007f<>]/g, ''), NAME_MAX) : '', share: m.share }));
+    .map((m) => ({ id: m.id, name: typeof m.name === 'string' ? clipText(m.name.replace(/[\u0000-\u001f\u007f<>]/g, ''), NAME_MAX) : '', share: 1 }));
   const ids = new Set(members.map((m) => m.id));
   if (members.length < MIN_MEMBERS || ids.size !== members.length) return null;
   const chores = dedupeById((Array.isArray(raw.chores) ? raw.chores : []).map((c) => validChore({ ...c, assigneeId: null, pinned: false }, ids)).filter(Boolean)).slice(0, MAX_CHORES);

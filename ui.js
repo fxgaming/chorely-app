@@ -1,8 +1,8 @@
 // Chorely UI: renders screens into #app and wires events by delegation.
-import { APP_NAME, TAGLINE, COPY, SHARE_PARAM, STORAGE_KEY } from './config.js?v=15';
-import * as C from './core.js?v=15';
-import * as S from './store.js?v=15';
-import { CHORES as LIBRARY, PACKS, ROOMS, DEFAULT_PACK_ID } from './library.js?v=15';
+import { APP_NAME, TAGLINE, COPY, SHARE_PARAM, STORAGE_KEY } from './config.js?v=16';
+import * as C from './core.js?v=16';
+import * as S from './store.js?v=16';
+import { CHORES as LIBRARY, PACKS, ROOMS, DEFAULT_PACK_ID } from './library.js?v=16';
 
 // ---------- helpers ----------
 const $app = document.getElementById('app');
@@ -11,8 +11,6 @@ const params = new URLSearchParams(location.search);
 // Test hook: ?today=YYYY-MM-DD pins the calendar day (used by the browser test for rollover).
 const todayIso = () => (/^\d{4}-\d{2}-\d{2}$/.test(params.get('today') || '') ? params.get('today') : C.toIso(new Date()));
 const uid = (p) => p + Math.random().toString(36).slice(2, 9);
-const COLORS = ['#A65A3B', '#2E7458', '#6B55C4', '#2F6690', '#99466F', '#6E6420', '#2D6F73', '#8A4F2A'];
-const ROOM_ICON = { Kitchen: '🍳', Bathroom: '🛁', Living: '🛋️', Bedroom: '🛏️', Laundry: '🧺', Household: '🏠', Outdoor: '🌳', Pets: '🐾' };
 const FREQS = [[7, 'Daily'], [5, '5× a week'], [4, '4× a week'], [3, '3× a week'], [2, '2× a week'], [1, 'Weekly'], [0.5, 'Every 2 weeks'], [0.25, 'Monthly']];
 const freqLabel = (t) => (t === 7 ? 'Daily' : t === 1 ? 'Weekly' : t === 0.5 ? 'Every 2 wks' : t === 0.25 ? 'Monthly' : t + '×/wk');
 const fmtMin = (n) => Math.round(n);
@@ -29,13 +27,9 @@ const readStored = () => { try { return localStorage.getItem(STORAGE_KEY); } cat
 let lastText = readStored();
 const ui = {
   screen: 'splash', introIdx: 0, tab: 'today', sheet: null, toast: null,
-  draft: null, lib: null, person: 'all', shareNotice: false,
+  draft: null, lib: null, person: 'all', shareNotice: false, equalNote: false,
 };
-const colorOf = (id) => {
-  const i = state.household.members.findIndex((m) => m.id === id);
-  const j = i >= 0 ? i : (ui.draft?.members || []).findIndex((m) => m.id === id);
-  return COLORS[(j >= 0 ? j : 0) % COLORS.length];
-};
+if (loaded.hadHalf) { ui.equalNote = true; if (S.saveState(localStorage, state)) lastText = readStored(); }
 const memberName = (id) => state.household.members.find((m) => m.id === id)?.name || state.week.formerNames?.[id] || 'Former housemate';
 const choreOf = (id) => state.household.chores.find((c) => c.id === id);
 
@@ -87,7 +81,8 @@ export const TOAST_FADE_MS = 250;
 function commitWithUndo(next) {
   const label = C.lastUndoLabel(next);
   const ms = label === 'Checked off' || label === 'Marked not done' ? TOAST_MS.check : TOAST_MS.undo;
-  commit(next, { toast: label && next !== state ? { text: label, undo: true, ms } : null });
+  const text = label === 'Checked off' ? 'Done' : label === 'Marked not done' ? 'Not done' : label;
+  commit(next, { toast: label && next !== state ? { text, undo: true, ms } : null });
 }
 
 // ---------- drafts ----------
@@ -115,84 +110,105 @@ function dropPackUndo() { if (ui.toast && ui.toast.packUndo) ui.toast = null; }
 function setPack(id) { ui.lib.pack = id; if (ui.lib.mode === 'setup' && ui.draft) ui.draft.pack = id; }
 
 // ---------- components ----------
-// Avatar text: the name's initial; an unnamed or default "Person N" member shows their number, so defaults never look alike.
-const memberNo = (id) => {
-  const i = state.household.members.findIndex((m) => m.id === id);
-  return (i >= 0 ? i : (ui.draft?.members || []).findIndex((m) => m.id === id)) + 1 || 1;
-};
+// Avatar text: the name's initial; a default "Person N" member shows their number. Unnamed rows show nothing yet.
 const avatarText = (m) => {
   const n = (m.name || '').trim();
   const d = /^Person (\d+)$/.exec(n);
-  return d ? d[1] : n ? n.charAt(0).toUpperCase() : String(memberNo(m.id));
+  return d ? d[1] : n ? n.charAt(0).toUpperCase() : '';
 };
-const avatar = (m, size = '') => '<span class="av ' + size + '" style="background:' + colorOf(m.id) + '" aria-hidden="true">' + esc(avatarText(m)) + '</span>';
-const backBtn = (action) => '<button class="icon-btn" data-action="' + action + '" aria-label="Back"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>';
+const peopleNow = () => (ui.draft && ui.screen !== 'home' && ui.screen !== 'people' ? ui.draft.members : state.household.members);
+// When two people share an initial, show first names instead (critique 8).
+// Shortest label that no one else in the household shares: "S", then two-letter initials ("SL" for Sam Lee,
+// "Sa" for Sasha), then the first name, then the full name. Two people never end up with the same badge.
+const labelCandidates = (m) => {
+  const n = (m.name || '').trim();
+  const one = avatarText(m);
+  if (!n || /^Person \d+$/.test(n)) return [one];
+  const w = n.split(/\s+/);
+  const two = w.length > 1 ? w[0].charAt(0).toUpperCase() + w[w.length - 1].charAt(0).toUpperCase() : n.charAt(0).toUpperCase() + (n.charAt(1) || '').toLowerCase();
+  return [one, two, w[0], n];
+};
+export function avatarLabel(m, people) {
+  const others = people.filter((x) => x.id !== m.id && (x.name || '').trim());
+  const cands = labelCandidates(m);
+  for (const c of cands) if (c && !others.some((x) => labelCandidates(x).slice(0, cands.indexOf(c) + 1).includes(c))) return c;
+  return cands[cands.length - 1];
+}
+// One neutral style for everyone (v16): a light warm-gray circle with ink initials; longer labels become a pill.
+const avatar = (m, size = '') => {
+  const t = size === 'edit' ? avatarText(m) : avatarLabel(m, peopleNow());
+  return '<span class="av ' + (t.length > 2 ? 'name ' : t.length === 2 ? 'two ' : '') + size + '" aria-hidden="true">' + esc(t) + '</span>';
+};
+const backBtn = (action) => '<button class="icon-btn" data-action="' + action + '" aria-label="Back"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>';
 function stepHeader(n, back) {
-  return '<div class="step-head">' + backBtn(back) + '<div class="bars" aria-hidden="true">' + [1, 2, 3].map((i) => '<i class="' + (i <= n ? 'on' : '') + '"></i>').join('') + '</div><span class="stepn">' + n + ' of 3</span></div>';
+  return '<div class="step-head">' + backBtn(back) + '<div class="bars" role="img" aria-label="Step ' + n + ' of 3">' + [1, 2, 3].map((i) => '<i class="' + (i <= n ? 'on' : '') + '"></i>').join('') + '</div></div>';
 }
-const logo = (cls = '') => '<span class="logo ' + cls + '" aria-hidden="true"><svg viewBox="0 0 64 64" width="60%" height="60%"><path d="M10 30 32 12l22 18" fill="none" stroke="#FF7A5C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 28v22a4 4 0 0 0 4 4h24a4 4 0 0 0 4-4V28" fill="#FFF1E8" stroke="#FF7A5C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M23 39.5l6.5 6.5L42 33" fill="none" stroke="#2FA37C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
+const logo = (cls = '') => '<span class="logo ' + cls + '" aria-hidden="true"><svg viewBox="0 0 64 64" width="60%" height="60%"><path d="M10 30 32 12l22 18" fill="none" stroke="#FF6B6B" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 28v22a4 4 0 0 0 4 4h24a4 4 0 0 0 4-4V28" fill="#FFFFFF" stroke="#FF6B6B" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M23 39.5l6.5 6.5L42 33" fill="none" stroke="#3B2A2F" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
+const chev = '<span class="chev" aria-hidden="true">\u203a</span>';
+const BUILD = new URL(import.meta.url).searchParams.get('v') || '';
+const minLine = (minutes, tpw) => fmtMin(minutes) + ' min \u00b7 ' + freqLabel(tpw);
+// One-time hints, kept apart from the household (never in backups or share links).
+const HINT_KEY = 'chorely:hints';
+function hintOnce(id, text) {
+  ui.hints = ui.hints || {};
+  if (ui.hints[id] === undefined) {
+    let seen = {};
+    try { seen = JSON.parse(localStorage.getItem(HINT_KEY) || '{}') || {}; } catch { /* blocked */ }
+    ui.hints[id] = !seen[id];
+    if (!seen[id]) { seen[id] = 1; try { localStorage.setItem(HINT_KEY, JSON.stringify(seen)); } catch { /* blocked */ } }
+  }
+  return ui.hints[id] ? '<div class="hint" role="note" data-testid="hint"><span class="hint-tag">Tip</span><span class="hint-tx">' + esc(text) + '</span><button class="hint-x" data-action="hint-dismiss" data-id="' + esc(id) + '" aria-label="Dismiss tip">\u00d7</button></div>' : '';
+}
 
-// One scale for every card on a screen (opts.scale), so equal minutes draw equal bars.
+// One scale for every row on a screen, so equal minutes draw equal bars.
+/** A short key above the bars, so they say what they measure. */
+const barKey = (week) => '<p class="bar-key" aria-hidden="true">' + (week ? '<span><i class="k load"></i>Chores this week</span><span><i class="k done-part"></i>Done</span>' : '<span><i class="k load"></i>Minutes a week</span>') + '</p>';
 const barScale = (st, members) => Math.max(1, ...members.map((m) => Math.max(st.targets[m.id], st.loads[m.id]))) * 1.15;
-function fairCard(m, assigned, target, shareTotal, opts = {}) {
-  const scale = opts.scale || Math.max(target, assigned, 1) * 1.15;
-  const w = Math.min(100, (assigned / scale) * 100);
-  const mark = Math.min(100, (target / scale) * 100);
-  const doneW = opts.done != null ? Math.min(100, (opts.done / scale) * 100) : null;
-  const shareWord = m.share === 1 ? 'Full share' : 'Half share';
-  return '<div class="pc">' +
-    '<div class="pc-top">' + avatar(m) + '<div class="nm"><b>' + esc(m.name) + '</b><small>' + shareWord + ' · target ' + fmtMin(target) + ' min</small></div>' +
-    '<div class="mins">' + fmtMin(assigned) + '<small>' + (opts.done != null ? ' min' : ' min/wk') + '</small><small class="mins-lbl">assigned</small></div></div>' +
-    '<div class="bar" role="img" aria-label="' + esc(m.name) + ': ' + fmtMin(assigned) + ' minutes assigned, target ' + fmtMin(target) + '">' +
-    '<i class="load" style="width:' + w + '%;background:' + colorOf(m.id) + '33"></i>' +
-    (doneW != null ? '<i class="done" style="width:' + doneW + '%;background:' + colorOf(m.id) + '"></i>' : '<i class="done" style="width:' + w + '%;background:' + colorOf(m.id) + '"></i>') +
-    '<b class="mark" style="left:' + mark + '%"></b></div>' +
-    (opts.done != null ? '<p class="pc-line">' + fmtMin(opts.done) + ' min done</p>' : '') +
-    (opts.chips || '') + '</div>';
+/** One person: neutral initial, name, minutes, a thin neutral bar. No share, no target. */
+function personRow(m, minutes, scale, { chips = '', action = '', open = false, extra = '', label = '', done = null } = {}) {
+  const w = Math.min(100, (minutes / scale) * 100);
+  const dw = done == null ? 0 : Math.min(w, (done / scale) * 100);
+  const top = avatar(m) + '<span class="nm"><b>' + esc(m.name) + '</b></span><span class="mins">' + fmtMin(minutes) + ' min</span>';
+  return '<div class="pc" data-member="' + esc(m.id) + '"><div class="pc-top">' + top + '</div>' +
+    '<div class="bar' + (done == null ? '' : ' has-done') + '" role="img" aria-label="' + esc(m.name) + ': ' + fmtMin(minutes) + ' minutes' + (done == null ? ' a week' : ', ' + fmtMin(done) + ' done') + '"><i class="load" style="width:' + w + '%"></i>' + (done == null ? '' : '<i class="done-part" style="width:' + dw + '%"></i>') + '</div>' + extra +
+    (action ? '<button class="more-chores" data-action="' + action + '" data-id="' + esc(m.id) + '" aria-expanded="' + open + '">' + esc(label) + ' ' + (open ? '\u2304' : '\u203a') + '</button>' : '') +
+    (!action || open ? chips : '') + '</div>';
 }
-// One line of move/trade math: the receiver's new total against their target.
-const totalLine = (total, target, when, lower = false) => (lower ? 'would have ' : 'Would have ') + fmtMin(total) + ' min ' + when + ' · target ' + fmtMin(target);
-function statusCard(st, when = 'a week', members = []) {
-  const off = C.targetGaps(members, st).map((g) => COPY.offTarget(members.find((m) => m.id === g.memberId).name, g.diff)).join(' · ');
-  return '<div class="status ' + (st.balanced ? 'ok' : 'close') + '" role="status"><span class="st-ic" aria-hidden="true">⚖️</span><div><b>' +
-    (st.balanced || !off ? COPY.balanced : esc(off)) + '</b><small>' + fmtMin(st.total) + ' min ' + when + ' · the dark mark is each person\u2019s target</small></div></div>';
+/** The one status line: even, or who has more (2 people: "Sam has 20 min more"; more: "… than Alex"). */
+function verdict(st, members, evenText) {
+  if (st.balanced || members.length < 2) return evenText;
+  const sorted = [...members].sort((a, b) => st.loads[b.id] - st.loads[a.id]);
+  const hi = sorted[0];
+  const lo = sorted[sorted.length - 1];
+  const diff = fmtMin(st.loads[hi.id] - st.loads[lo.id]);
+  return diff <= 0 ? evenText : COPY.hasMore(hi.name, diff, members.length > 2 ? lo.name : '');
 }
 
 // ---------- screens ----------
 function splash() {
-  return '<section class="screen splash" aria-label="' + esc(APP_NAME) + '">' +
-    '<div class="splash-center">' + logo('big') + '<h1 class="brand">' + esc(APP_NAME) + '</h1><p class="tag">' + esc(TAGLINE) + '</p></div>' +
-    '<div class="splash-bottom"><div class="track"><i class="fill"></i></div><p>' + esc(COPY.splashStatus) + '</p></div></section>';
+  return '<section class="screen splash" aria-label="' + esc(APP_NAME) + '"><div class="splash-center">' + logo('big') + '<h1 class="brand">' + esc(APP_NAME) + '</h1></div></section>';
 }
 
-// Intro art, in COPY.intro order (split, library, check-off). Files come from scripts/import-intro-art.mjs.
-export const INTRO_ART = ['intro/intro-split.svg', 'intro/intro-library.svg', 'intro/intro-checkoff.svg'];
-// Slides live in a horizontal scroll-snap track (native swipe). Top row, dots and button sit outside the
-// track, so they never move between cards. Changing cards updates only that chrome (introChrome), not the track.
+// Intro art, in COPY.intro order (split, library). Files come from scripts/import-intro-art.mjs.
+export const INTRO_ART = ['intro/intro-split.svg', 'intro/intro-library.svg'];
 function intro() {
   const slides = COPY.intro;
-  const i = ui.introIdx;
   return '<section class="screen intro">' +
-    '<div class="top-row"><span class="mini">' + logo('small') + esc(APP_NAME) + '</span><span class="top-actions">' +
-      '<button class="link now" data-action="start-setup">Get started now</button>' +
-      '<button class="link skip" data-action="to-welcome">Skip</button></span></div>' +
+    '<div class="top-row"><span></span><span class="top-actions"><button class="link skip" data-action="to-welcome">Skip</button></span></div>' +
     '<div class="intro-track" id="intro-track" tabindex="0" role="region" aria-roledescription="carousel" aria-label="Introduction, use arrow keys or swipe">' +
       slides.map((s, j) => '<div class="intro-slide" role="group" aria-roledescription="slide" aria-label="' + (j + 1) + ' of ' + slides.length + '" data-i="' + j + '">' +
         '<div class="intro-art"><img src="' + INTRO_ART[j] + '" alt="" width="300" height="300" decoding="async"></div>' +
-        '<div class="intro-copy"><h2>' + esc(s.title) + '</h2><p>' + esc(s.body) + '</p></div></div>').join('') +
+        '<div class="intro-copy"><h2>' + esc(s.title) + '</h2></div></div>').join('') +
     '</div>' +
     '<div class="dots" aria-label="Intro slides">' + slides.map((_, j) => '<button class="dot" data-action="intro-go" data-i="' + j + '" aria-label="Slide ' + (j + 1) + '"></button>').join('') + '</div>' +
     '<div class="bottom"><button class="btn primary" id="intro-next" data-action="intro-next">Next</button></div></section>';
 }
-// Sync everything that depends on the current card, without touching the track's scroll position.
 function introChrome() {
   const i = ui.introIdx;
   const last = i === COPY.intro.length - 1;
   $app.querySelectorAll('.intro .dot').forEach((d, j) => { d.classList.toggle('on', j === i); d.toggleAttribute('aria-current', j === i); });
   $app.querySelectorAll('.intro-slide').forEach((s, j) => { s.toggleAttribute('inert', j !== i); s.setAttribute('aria-hidden', j === i ? 'false' : 'true'); });
-  // Hidden top-row buttons keep their space (visibility) and leave the tab order and accessibility tree (inert).
   const show = (el, on) => { if (el) { el.classList.toggle('gone', !on); el.toggleAttribute('inert', !on); el.setAttribute('aria-hidden', on ? 'false' : 'true'); } };
-  show($app.querySelector('.intro .now'), i === 0);
   show($app.querySelector('.intro .skip'), !last);
   const next = document.getElementById('intro-next');
   if (next) next.textContent = last ? 'Get Started' : 'Next';
@@ -240,47 +256,26 @@ function welcome() {
   return '<section class="screen welcome"><div class="hero">' + logo('mid') + '<h1>' + esc(COPY.welcomeTitle) + '</h1><p>' + esc(COPY.welcomeBody) + '</p></div>' +
     '<div class="stack">' +
     '<button class="btn primary" data-action="start-setup">' + esc(COPY.welcomeCta) + '</button>' +
-    '<button class="btn ghost wrap" data-action="paste-share">' + esc(COPY.welcomeShare) + '</button>' +
-    '<button class="link guide-link" data-action="open-guide" data-part="get">' + esc(COPY.guideGetLink) + '</button>' +
-    '<button class="btn ghost" data-action="restore">Restore from a backup file</button>' +
+    '<button class="link quiet" data-action="welcome-more">' + esc(COPY.welcomeMore) + '</button>' +
     '<p class="fine">Use first names or nicknames. Nothing leaves this phone unless you share a link or save a backup.</p>' +
-    '<p class="fine note-home">On iPhone, Safari and a Home Screen app keep separate data. To move a household, save a backup file in More, then restore it in the other.</p>' +
     '</div></section>';
 }
-
-// "Who's doing chores": heading with a "?" that explains Full and Half, used in setup and in More.
-function shareHead(count = '') {
-  return '<div class="share-head"><h2 class="lbl">Who\u2019s doing chores</h2>' +
-    '<button class="help-btn" data-action="share-help" aria-label="How Full and Half work"><span aria-hidden="true">?</span></button>' +
-    (count ? '<span class="share-count">' + esc(count) + '</span>' : '') + '</div>' +
-    '<p class="share-hint">Pick Half for anyone who should do less, like a kid or someone who\u2019s often away.</p>';
-}
-// Each person's part of the chores, from the shares (Full = 1, Half = 0.5).
-function pctLine(members, m) {
-  const total = members.reduce((sum, x) => sum + x.share, 0) || 1;
-  return '<small class="pct" data-testid="pct">' + Math.round((m.share / total) * 100) + '% of the chores</small>';
-}
+const xBtn = (i, name) => '<button class="icon-btn sm rm" data-action="remove-person" data-i="' + i + '" aria-label="Remove ' + esc(name || 'person') + '">\u2715</button>';
+const namedCount = (ms) => ms.filter((m) => S.cleanText(m.name, 24)).length;
 function setup1() {
   const d = ui.draft;
   return '<section class="screen setup">' + stepHeader(1, d.replacing ? 'cancel-share' : 'to-welcome') +
-    '<div class="head"><h1>Set up your household</h1>' + headSub('Tell us who shares the chores.') + '</div>' +
-    (d.fromShare ? '<p class="note">Copied from a share link. This is your own copy; it won\u2019t sync.' + (d.replacing ? ' Your current household stays saved until you tap \u201cStart my week\u201d.' : '') + '</p>' : '') +
-    (d.replacing ? '<button class="btn ghost" data-action="cancel-share">Cancel and keep my household</button>' : '') +
-    '<label class="lbl" for="home-name">Home name</label>' +
-    '<div class="field"><span aria-hidden="true">🏠</span><input id="home-name" data-field="home-name" maxlength="30" placeholder="Our home" value="' + esc(d.name) + '" autocomplete="off"></div>' +
-    '<div class="count-card"><div><b>How many people split chores?</b><small class="q">You can change this later</small></div>' +
-    '<div class="stepper"><button class="sq" data-action="people-minus" aria-label="Fewer people"' + (d.members.length <= C.MIN_MEMBERS ? ' disabled' : '') + '>−</button>' +
-    '<span class="n" aria-live="polite" data-testid="people-count">' + d.members.length + '</span>' +
-    '<button class="sq plus" data-action="people-plus" aria-label="More people"' + (d.members.length >= C.MAX_MEMBERS ? ' disabled' : '') + '>+</button></div></div>' +
-    shareHead() +
+    '<div class="head"><h1>Who lives here?</h1>' + headSub() + '</div>' +
+    (d.fromShare ? '<p class="note">Copied from a share link. Your own copy; it won\u2019t sync.' + (d.replacing ? ' Your household stays saved until you tap \u201cStart my week\u201d.' : '') + '</p>' : '') +
+    (d.replacing ? '<button class="link quiet" data-action="cancel-share">Cancel and keep my household</button>' : '') +
+    '<label class="lbl small" for="home-name">Home name</label>' +
+    '<div class="field"><input id="home-name" data-field="home-name" maxlength="30" placeholder="Our home" value="' + esc(d.name) + '" autocomplete="off"></div>' +
     '<div class="people-list">' + d.members.map((m, i) =>
-      '<div class="person">' + avatar(m) + '<label class="sr" for="pn-' + i + '">Name of person ' + (i + 1) + '</label><span class="pcol"><input id="pn-' + i + '" class="pname" data-field="member-name" data-i="' + i + '" maxlength="24" placeholder="' + (i === 0 ? 'Add your name' : 'Add name') + '" value="' + esc(m.name) + '" autocomplete="off">' + pctLine(d.members, m) + '</span>' +
-      seg('share-' + i, m.share, i) + '</div>').join('') + '</div>' +
-    '<div class="bottom sticky"><button class="btn primary" data-action="setup-next1">Continue</button></div></section>';
+      '<div class="person' + (m.name.trim() ? ' has-text' : '') + '">' + avatar(m) + '<label class="sr" for="pn-' + i + '">Name of person ' + (i + 1) + '</label><input id="pn-' + i + '" class="pname" data-field="member-name" data-i="' + i + '" maxlength="24" placeholder="' + (i === 0 ? 'Add your name' : 'Add name') + '" value="' + esc(m.name) + '" autocomplete="off">' +
+      (d.members.length > C.MIN_MEMBERS ? xBtn(i, m.name) : '') + '</div>').join('') + '</div>' +
+    (d.members.length < C.MAX_MEMBERS ? '<button class="link add-person" data-action="people-plus">+ Add person</button>' : '') +
+    '<div class="bottom sticky"><button class="btn primary" id="setup-next1" data-action="setup-next1"' + (namedCount(d.members) >= C.MIN_MEMBERS ? '' : ' disabled') + '>Continue</button></div></section>';
 }
-const seg = (name, share, i) => '<div class="seg" role="radiogroup" aria-label="Share">' +
-  '<button role="radio" aria-checked="' + (share === 1) + '" class="' + (share === 1 ? 'on' : '') + '" data-action="set-share" data-i="' + i + '" data-share="1">Full</button>' +
-  '<button role="radio" aria-checked="' + (share === 0.5) + '" class="' + (share === 0.5 ? 'on' : '') + '" data-action="set-share" data-i="' + i + '" data-share="0.5">Half</button></div>';
 
 function libraryGrid() {
   const L = ui.lib;
@@ -290,34 +285,37 @@ function libraryGrid() {
   const list = all.filter((c) => (L.room === 'All' || c.room === L.room) && (!q || c.name.toLowerCase().includes(q) || c.room.toLowerCase().includes(q)));
   const tiles = list.map((c) => {
     const on = L.selected.has(c.id);
+    // One check on a selected tile. Minutes and how often: one quiet gray line; on a selected tile it opens the edit sheet.
     return '<div class="tile ' + (on ? 'on' : '') + '"><button class="tile-main" data-action="toggle-chore" data-id="' + esc(c.id) + '" aria-pressed="' + on + '">' +
-      '<span class="tic" aria-hidden="true">' + choreIcon(c) + '</span><span class="tx"><b>' + esc(c.name) + '</b><span class="meta"><span class="pill">' + fmtMin(c.minutes) + ' min</span><span class="pill f">' + freqLabel(c.timesPerWeek) + '</span></span></span></button>' +
-      (on ? '<button class="edit" data-action="edit-chore" data-id="' + esc(c.id) + '" aria-label="Edit minutes for ' + esc(c.name) + '">✎</button>' : '') + '</div>';
+      '<span class="tic" aria-hidden="true">' + choreIcon(c) + '</span><span class="tx"><b>' + esc(c.name) + '</b>' + (on ? '' : '<span class="meta">' + minLine(c.minutes, c.timesPerWeek) + '</span>') + '</span>' + (on ? '<span class="tick" aria-hidden="true"></span>' : '') + '</button>' +
+      (on ? '<button class="edit meta" data-action="edit-chore" data-id="' + esc(c.id) + '" aria-label="Edit minutes for ' + esc(c.name) + '">' + minLine(c.minutes, c.timesPerWeek) + '</button>' : '') + '</div>';
   }).join('');
-  return tiles + '<button class="tile add" data-action="add-custom"><span class="tic" aria-hidden="true">+</span><span class="tx"><b>Add your own</b><span class="meta small">Name · min · how often</span></span></button>' +
+  return tiles + '<button class="tile add" data-action="add-custom"><span class="tic" aria-hidden="true">+</span><span class="tx"><b>Add your own</b></span></button>' +
     (list.length ? '' : '<p class="empty">No chores match. Try another word, or add your own.</p>');
 }
 function libraryTotals() {
   const chosen = [...ui.lib.selected.values()];
-  const total = C.totalWeeklyMinutes(chosen);
-  const people = ui.lib.mode === 'setup' ? ui.draft.members : state.household.members;
-  const shares = people.reduce((s, m) => s + m.share, 0) || 1;
-  return '<b>' + chosen.length + ' chore' + (chosen.length === 1 ? '' : 's') + ' selected</b><small>' + fmtMin(total) + ' min a week<span class="per-share"> · about ' + fmtMin(total / shares) + ' per full share</span></small>';
+  return fmtMin(C.totalWeeklyMinutes(chosen)) + ' min a week';
+}
+function libraryButton() {
+  const L = ui.lib;
+  const n = L.selected.size;
+  return L.mode === 'setup' ? 'Next \u00b7 ' + n + ' chore' + (n === 1 ? '' : 's') : 'Done';
 }
 function library() {
   const L = ui.lib;
   const setup = L.mode === 'setup';
   const packs = PACKS.map((p) => {
     const on = L.pack === p.id;
-    return '<button class="pack ' + (on ? 'on' : '') + '" data-action="toggle-pack" data-id="' + esc(p.id) + '" aria-pressed="' + on + '"><b>' + esc(p.name) + '</b><small>' + p.choreIds.length + ' chores</small></button>';
+    return '<button class="pack ' + (on ? 'on' : '') + '" data-action="toggle-pack" data-id="' + esc(p.id) + '" aria-pressed="' + on + '">' + esc(p.name) + '</button>';
   }).join('');
-  return '<section class="screen library">' + (setup ? stepHeader(2, 'back-setup1') : '<div class="step-head">' + backBtn('leave-library') + '<span class="stepn">Chores</span></div>') +
-    '<div class="head"><h1>' + (setup ? 'Pick your chores' : 'Your chores') + '</h1>' + headSub('Tap to add from the library, or start with a pack.') + '</div>' +
-    '<div class="search"><span aria-hidden="true">🔍</span><label class="sr" for="lib-q">Search chores</label><input id="lib-q" type="search" data-field="lib-q" placeholder="Search chores" value="' + esc(L.q) + '" autocomplete="off"></div>' +
-    '<div class="chips" role="group" aria-label="Filter by room">' + ['All', ...ROOMS].map((r) => '<button class="chip ' + (L.room === r ? 'on' : '') + '" data-action="room" data-room="' + esc(r) + '" aria-pressed="' + (L.room === r) + '">' + (r === 'All' ? '' : (ROOM_ICON[r] || '') + ' ') + esc(r) + '</button>').join('') + '</div>' +
-    '<p class="lbl">Starter packs</p><div class="packs">' + packs + '</div>' +
+  return '<section class="screen library">' + (setup ? stepHeader(2, 'back-setup1') : '<div class="step-head">' + backBtn('leave-library') + '</div>') +
+    '<div class="head"><h1>' + (setup ? 'Pick your chores' : 'Your chores') + '</h1>' + headSub() + '</div>' +
+    '<div class="search"><label class="sr" for="lib-q">Search chores</label><input id="lib-q" type="search" data-field="lib-q" placeholder="Search chores" value="' + esc(L.q) + '" autocomplete="off"></div>' +
+    '<div class="chips" role="group" aria-label="Filter by room">' + ['All', ...ROOMS].map((r) => '<button class="chip ' + (L.room === r ? 'on' : '') + '" data-action="room" data-room="' + esc(r) + '" aria-pressed="' + (L.room === r) + '">' + esc(r) + '</button>').join('') + '</div>' +
+    '<div class="packs" role="group" aria-label="Starter packs">' + packs + '</div>' +
     '<div class="grid" id="lib-grid">' + libraryGrid() + '</div>' +
-    '<div class="bottom sticky"><div class="next-bar"><div class="tot" id="lib-tot" aria-live="polite">' + libraryTotals() + '</div><button class="btn small" data-action="' + (setup ? 'setup-next2' : 'leave-library') + '"' + (L.selected.size ? '' : ' disabled') + '>' + (setup ? 'Next →' : 'Done') + '</button></div></div></section>';
+    '<div class="bottom sticky"><div class="next-bar"><small class="tot" id="lib-tot" aria-live="polite">' + libraryTotals() + '</small><button class="btn primary" id="lib-next" data-action="' + (setup ? 'setup-next2' : 'leave-library') + '"' + (L.selected.size ? '' : ' disabled') + '>' + libraryButton() + '</button></div></div></section>';
 }
 
 // Draft chores carry manual picks (pins) and, for a share-link copy, the sender's owners.
@@ -331,33 +329,35 @@ function draftSplit() {
 }
 function chipsFor(chores, memberId, action) {
   return '<div class="cchips">' + chores.filter((c) => c.assigneeId === memberId).sort((a, b) => C.weeklyMinutes(b) - C.weeklyMinutes(a))
-    .map((c) => '<button class="cchip" data-action="' + action + '" data-id="' + esc(c.id) + '">' + choreIcon(c, 'inline') + esc(c.name) + ' · ' + freqLabel(c.timesPerWeek).toLowerCase() + (c.pinned ? ' 📌' : '') + '</button>').join('') + '</div>';
+    .map((c) => '<button class="cchip" data-action="' + action + '" data-id="' + esc(c.id) + '">' + esc(c.name) + '</button>').join('') + '</div>';
 }
 function setup3() {
   const d = ui.draft;
   const chores = draftSplit();
   const st = C.balanceStatus(d.members, chores);
+  const scale = barScale(st, d.members);
+  const moved = Object.keys(d.pins).length || Object.keys(d.owners || {}).length;
   return '<section class="screen split">' + stepHeader(3, 'back-setup2') +
-    '<div class="head"><h1>Here\u2019s your fair split</h1>' + headSub('Balanced by minutes and each person\u2019s share. Tap a chore to move it.') + '</div>' +
-    statusCard(st, 'a week', d.members) +
-    d.members.map((m) => fairCard(m, st.loads[m.id], st.targets[m.id], st.total, { scale: barScale(st, d.members), chips: chipsFor(chores, m.id, 'draft-move') })).join('') +
-    (Object.keys(d.pins).length || Object.keys(d.owners || {}).length ? '<button class="btn ghost" data-action="draft-balance">Balance the week</button>' : '') +
-    '<p class="fine">Weeks start on Monday.</p>' +
+    '<div class="head"><h1>Your split</h1>' + headSub() + '<p class="status" role="status">' + esc(verdict(st, d.members, COPY.evenSplit(fmtMin(st.total / (d.members.length || 1))))) + '</p>' +
+    (moved && !st.balanced ? '<button class="link quiet" data-action="draft-balance">Balance the week</button>' : '') + '</div>' +
+    hintOnce('split-preview', 'Tap a chore to move it.') + barKey(false) +
+    '<div class="people-rows">' + d.members.map((m) => personRow(m, st.loads[m.id], scale, { chips: chipsFor(chores, m.id, 'draft-move') })).join('') + '</div>' +
     '<div class="bottom sticky"><button class="btn primary" data-action="start-week">Start my week</button></div></section>';
 }
 
 // ---------- home tabs ----------
-// How a task got here this week: handed over (one way), swapped (a trade), moved (older saves can't tell), carried over.
-const movedWord = (t) => (t.swapped ? (t.moved === 'handover' ? ' · handed over' : t.moved === 'trade' ? ' · swapped' : ' · moved') : '') + (t.carried ? ' · carried over' : '');
-const letGoBtn = (ids, label) => '<button class="letgo-btn" data-action="let-go" data-ids="' + esc(ids.join(' ')) + '" aria-label="' + esc(label) + '">Let go</button>';
-function taskRow(t, { showDay = false, letGo = false } = {}) {
+const letGoLink = (ids, label) => '<button class="link letgo-btn" data-action="let-go" data-ids="' + esc(ids.join(' ')) + '" aria-label="' + esc(label) + '">Let go</button>';
+const checkSvg = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+/** A chore row: check circle, (icon), name, one quiet gray line, neutral initial. */
+function taskRow(t, { icon = true, line = '', letGo = false, missed = false } = {}) {
   const c = choreOf(t.choreId);
   if (!c) return '';
   const m = { id: t.assigneeId, name: memberName(t.assigneeId) };
-  return '<li class="task ' + (t.done ? 'done' : t.letGo ? 'letgo' : '') + '">' +
-    '<button class="check" data-action="toggle-task" data-id="' + esc(t.id) + '" role="checkbox" aria-checked="' + t.done + '" aria-label="' + esc(c.name) + ', ' + esc(m.name) + '"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>' +
-    '<button class="task-main" data-action="task-sheet" data-id="' + esc(t.id) + '"><span class="tic" aria-hidden="true">' + choreIcon(c) + '</span><span class="tx"><b>' + esc(c.name) + '</b><small>' + (showDay ? DAY_NAMES_SAFE(t.day) + ' · ' : '') + t.minutes + ' min' + movedWord(t) + (t.letGo ? ' · let go' : '') + '</small></span>' + avatar(m, 'sm') + '</button>' +
-    (letGo ? letGoBtn([t.id], 'Let go of ' + c.name + ' (' + DAY_LONG[t.day] + ')') : '') + '</li>';
+  const sub = line || (t.minutes + ' min');
+  return '<li class="task ' + (t.done ? 'done' : t.letGo ? 'letgo' : '') + (missed ? ' missed' : '') + '">' +
+    '<button class="check" data-action="toggle-task" data-id="' + esc(t.id) + '" role="checkbox" aria-checked="' + t.done + '" aria-label="' + esc(c.name) + ', ' + esc(m.name) + '">' + checkSvg + '</button>' +
+    '<button class="task-main" data-action="task-sheet" data-id="' + esc(t.id) + '">' + (icon ? '<span class="tic" aria-hidden="true">' + choreIcon(c) + '</span>' : '') + '<span class="tx"><b>' + esc(c.name) + '</b><small>' + esc(sub) + '</small></span>' + avatar(m, 'sm') + '</button>' +
+    (letGo ? letGoLink([t.id], 'Let go of ' + c.name + ' (' + DAY_LONG[t.day] + ')') : '') + '</li>';
 }
 /** Missed chores: repeats of the same chore for the same person are one row, let go together. */
 function missedRows(tasks) {
@@ -368,87 +368,107 @@ function missedRows(tasks) {
     groups.get(k).push(t);
   }
   return [...groups.values()].map((g) => {
-    if (g.length === 1) return taskRow(g[0], { showDay: true, letGo: true });
+    if (g.length === 1) return taskRow(g[0], { line: 'Missed ' + DAY_LONG[g[0].day] + ' \u00b7 ' + g[0].minutes + ' min', letGo: true, missed: true });
     const c = choreOf(g[0].choreId);
     if (!c) return '';
     const m = { id: g[0].assigneeId, name: memberName(g[0].assigneeId) };
-    const oldest = g[0];
-    return '<li class="task group" data-testid="missed-group"><span class="count" aria-hidden="true">×' + g.length + '</span>' +
-      '<button class="task-main" data-action="task-sheet" data-id="' + esc(oldest.id) + '" data-group="' + esc(g.map((t) => t.id).join(' ')) + '"><span class="tic" aria-hidden="true">' + choreIcon(c) + '</span><span class="tx"><b>' + esc(c.name) + '</b><small>Missed ' + g.length + ' times · ' + g.map((t) => C.DAY_NAMES[t.day]).join(', ') + '</small></span>' + avatar(m, 'sm') + '</button>' +
-      letGoBtn(g.map((t) => t.id), 'Let go of all ' + g.length + ' ' + c.name) + '</li>';
-  }).join('');
+    return '<li class="task group missed" data-testid="missed-group">' +
+      '<button class="task-main" data-action="task-sheet" data-id="' + esc(g[0].id) + '" data-group="' + esc(g.map((t) => t.id).join(' ')) + '"><span class="tic" aria-hidden="true">' + choreIcon(c) + '</span><span class="tx"><b>' + esc(c.name) + '</b><small>Missed ' + g.map((t) => C.DAY_NAMES[t.day]).join(', ') + '</small></span>' + avatar(m, 'sm') + '</button>' +
+      letGoLink(g.map((t) => t.id), 'Let go of all ' + g.length + ' ' + c.name) + '</li>';
+  });
 }
-// Monday recap: what got done first, one plain streak line, then last week's unfinished non-daily chores.
-function recapCard() {
+// Monday recap, opened from one line on Today: what got done, one plain streak line, then what can be carried over.
+function recapBody() {
   const r = C.recapFor(state);
   if (!r) return '';
   const weeks = (n) => n + ' week' + (n === 1 ? '' : 's');
-  const streak = r.why === 'kept' ? '🔥 Streak kept: ' + weeks(r.streak) + ' in a row.'
-    : r.why === 'reset' ? '🌱 Fewer than ' + Math.round(C.GOOD_WEEK_RATE * 10) + ' in 10 chores got done, so a new streak starts this week.'
-    : r.why === 'skipped' ? '🌱 Chorely wasn\u2019t opened for ' + weeks(r.skipped) + ', so a new streak starts this week.'
-    : (r.streak > 0 ? '🔥 Still a ' + weeks(r.streak) + ' streak. ' : '') + 'Your first week was only ' + r.days + ' day' + (r.days === 1 ? '' : 's') + ', so it didn\u2019t count toward the streak.';
-  // Every chore that can be carried over comes first (the first few shown, the rest one tap away);
-  // chores already back this week are one collapsed line.
+  const streak = r.why === 'kept' ? 'Streak kept: ' + weeks(r.streak) + ' in a row.'
+    : r.why === 'reset' ? 'Fewer than ' + Math.round(C.GOOD_WEEK_RATE * 10) + ' in 10 chores got done, so a new streak starts this week.'
+    : r.why === 'skipped' ? APP_NAME + ' wasn\u2019t opened for ' + weeks(r.skipped) + ', so a new streak starts this week.'
+    : (r.streak > 0 ? 'Still a ' + weeks(r.streak) + ' streak. ' : '') + 'Your first week was only ' + r.days + ' day' + (r.days === 1 ? '' : 's') + ', so it didn\u2019t count toward the streak.';
   const items = r.missed.map((x) => ({ x, c: choreOf(x.choreId), st: C.carryStatus(state, x) })).filter((i) => i.c && i.st !== 'gone');
   const carry = items.filter((i) => i.st === 'open' || i.st === 'carried');
   const back = items.filter((i) => i.st === 'due');
-  const row = ({ x, c, st }) => '<li><span class="tic sm" aria-hidden="true">' + choreIcon(c) + '</span><span class="tx"><b>' + esc(c.name) + '</b><small>' + esc(memberName(x.assigneeId)) + ' · ' + x.minutes + ' min</small></span>' +
+  const row = ({ x, c, st }) => '<li><span class="tx"><b>' + esc(c.name) + '</b><small>' + esc(memberName(x.assigneeId)) + ' \u00b7 ' + x.minutes + ' min</small></span>' +
     (st === 'open' ? '<button class="btn small" data-action="recap-carry" data-id="' + esc(c.id) + '" aria-label="Carry ' + esc(c.name) + ' over to today">Carry over</button>' : '<em class="tag">Added to today</em>') + '</li>';
-  const SHOW = 5;
   const open = carry.some((i) => i.st === 'open');
-  return '<section class="recap" aria-labelledby="recap-h" data-testid="recap"><h2 id="recap-h">' + (r.skipped ? 'Week of ' + fmtDate(r.weekStart) : 'Last week') + '</h2>' +
-    '<p class="recap-done"><b>' + r.tasksDone + ' of ' + r.tasksTotal + ' chores done</b> · ' + fmtMin(r.minutesDone) + ' min together' + (r.tasksDone ? ' 👏' : '') + '</p>' +
+  return '<section class="recap" data-testid="recap"><h2 id="sheet-title">' + (r.skipped ? 'Week of ' + fmtDate(r.weekStart) : 'Last week') + '</h2>' +
+    '<p class="recap-done"><b>' + r.tasksDone + ' of ' + r.tasksTotal + ' chores done</b> \u00b7 ' + fmtMin(r.minutesDone) + ' min together</p>' +
     '<p class="recap-streak">' + streak + '</p>' +
-    (carry.length ? '<p class="lbl">Not finished</p><p class="fine">Carry over anything that can\u2019t wait. The rest is let go.</p><ul class="recap-list">' + carry.slice(0, SHOW).map(row).join('') + '</ul>' +
-      (carry.length > SHOW ? '<details class="recap-more"><summary>And ' + (carry.length - SHOW) + ' more</summary><ul class="recap-list">' + carry.slice(SHOW).map(row).join('') + '</ul></details>' : '') : '') +
+    (carry.length ? '<p class="lbl small">Not finished</p><ul class="recap-list">' + carry.slice(0, 5).map(row).join('') + '</ul>' +
+      (carry.length > 5 ? '<details class="recap-more"><summary>And ' + (carry.length - 5) + ' more</summary><ul class="recap-list">' + carry.slice(5).map(row).join('') + '</ul></details>' : '') : '') +
     (back.length ? '<details class="recap-more recap-back" data-testid="recap-back"><summary>' + back.length + ' unfinished chore' + (back.length === 1 ? ' is' : 's are') + ' back this week on ' + (back.length === 1 ? 'its' : 'their') + ' own</summary><p class="fine">' + back.map((i) => esc(i.c.name)).join(', ') + '</p></details>' : '') +
     (r.more ? '<p class="fine">And ' + r.more + ' more not listed.</p>' : '') +
-    '<button class="btn ' + (open ? 'ghost' : 'primary') + '" data-action="recap-dismiss">' + (open ? 'Let the rest go' : 'Got it') + '</button></section>';
+    '<div class="stack"><button class="btn primary" data-action="recap-dismiss">' + (open ? 'Let the rest go' : 'Got it') + '</button></div></section>';
+}
+function recapLine() {
+  const r = C.recapFor(state);
+  if (!r) return '';
+  const canCarry = r.missed.some((x) => choreOf(x.choreId) && C.carryStatus(state, x) === 'open');
+  return '<button class="link line recap-line" data-action="open-recap" data-testid="recap-line">Last week: ' + r.tasksDone + ' of ' + r.tasksTotal + ' done' + (canCarry ? ' \u00b7 Carry over' : '') + ' \u203a</button>';
 }
 const DAY_NAMES_SAFE = (d) => C.DAY_NAMES[d];
 function personChips() {
   if (state.household.members.length < 2) return '';
-  return '<div class="chips" role="group" aria-label="Show chores for">' + [{ id: 'all', name: 'Everyone' }, ...state.household.members].map((m) =>
+  return '<div class="chips quiet" role="group" aria-label="Show chores for">' + [{ id: 'all', name: 'Everyone' }, ...state.household.members].map((m) =>
     '<button class="chip ' + (ui.person === m.id ? 'on' : '') + '" data-action="person" data-id="' + esc(m.id) + '" aria-pressed="' + (ui.person === m.id) + '">' + esc(m.name) + '</button>').join('') + '</div>';
 }
 const forPerson = (tasks) => (ui.person === 'all' ? tasks : tasks.filter((t) => t.assigneeId === ui.person));
-function streakPill() {
-  const s = state.streak;
-  return '<span class="streak" title="Household streak">' + (s.current > 0 ? '🔥 ' + s.current + '-week household streak' : '🌱 New streak this week') + '</span>';
-}
-function weekProgress() {
+function weekCounts() {
   const tasks = state.week.tasks;
-  const done = tasks.filter((t) => t.done).length;
-  const need = Math.ceil(tasks.length * C.GOOD_WEEK_RATE);
-  const pct = tasks.length ? Math.round((done / tasks.length) * 100) : 0;
-  const lg = tasks.filter((t) => t.letGo).length;
-  const short = 7 - (state.week.firstDay || 0) <= C.SHORT_WEEK_DAYS;
-  return '<div class="progress-card"><div class="pg-top"><b>This week together</b><span>' + done + ' of ' + tasks.length + ' done' + (lg ? ' · ' + lg + ' let go' : '') + '</span></div>' +
-    '<div class="bar"><i class="done" style="width:' + pct + '%;background:var(--sage)"></i></div>' +
-    '<small>' + (!tasks.length ? 'Nothing due before Monday. Your first full week starts then.' : short ? 'A short first week doesn\u2019t count toward the streak. Your first full week starts Monday.' : done >= need ? 'Streak kept! Everything else is a bonus.' : 'Finish ' + need + ' together to keep the streak going.') + '</small></div>';
+  return { done: tasks.filter((t) => t.done).length, total: tasks.length, letGo: tasks.filter((t) => t.letGo).length };
 }
+/** The week's progress as one labeled line with a hairline bar; a tap opens the count and the streak goal. */
+function weekLine() {
+  const w = weekCounts();
+  const pct = w.total ? Math.round((w.done / w.total) * 100) : 0;
+  return '<button class="week-line" data-action="week-info" data-testid="week-line"><span>Week: ' + w.done + ' of ' + w.total + ' \u203a</span><span class="hair"><i style="width:' + pct + '%"></i></span></button>';
+}
+function weekInfoHtml() {
+  const w = weekCounts();
+  const need = Math.ceil(w.total * C.GOOD_WEEK_RATE);
+  const short = 7 - (state.week.firstDay || 0) <= C.SHORT_WEEK_DAYS;
+  const s = state.streak;
+  return '<p class="big-line">' + w.done + ' of ' + w.total + ' done' + (w.letGo ? ' \u00b7 ' + w.letGo + ' let go' : '') + '</p>' +
+    '<p>' + (!w.total ? 'Nothing due before Monday. Your first full week starts then.' : short ? 'A short first week doesn\u2019t count toward the streak. Your first full week starts Monday.' : w.done >= need ? 'Streak kept! Everything else is a bonus.' : 'Finish ' + need + ' together to keep the streak going.') + '</p>' +
+    '<p class="fine">' + (s.current > 0 ? s.current + '-week household streak.' : 'New streak this week.') + ' Best: ' + s.best + ' week' + (s.best === 1 ? '' : 's') + '.</p>';
+}
+const EARLIER_SHOW = 3;
 function todayTab() {
   const d = C.todayIndex(state, todayIso());
   const today = forPerson(C.tasksForDay(state, d));
   const earlier = forPerson(C.openEarlier(state, todayIso()));
   const open = today.filter((t) => !t.done).length;
-  return '<div class="tab-body"><div class="today-head"><h1>' + DAY_LONG[d] + '</h1><p>' + (today.length ? (open ? open + ' left today · ' + today.filter((t) => !t.done).reduce((s, t) => s + t.minutes, 0) + ' min' : 'All done for today 🎉') : 'Nothing due today.') + '</p></div>' +
-    recapCard() + personChips() +
+  const groups = missedRows(earlier);
+  const showAll = groups.length <= EARLIER_SHOW || ui.earlierOpen;
+  return '<div class="tab-body"><div class="today-head"><p class="hh hname">' + esc(state.household.name || 'Our home') + '</p><h1>' + DAY_LONG[d] + '</h1><p>' + (today.length ? (open ? open + ' left today' : 'All done today') : 'Nothing due today.') + '</p>' + recapLine() + '</div>' +
+    equalNote() + personChips() +
     '<ul class="tasks" aria-label="Today\u2019s chores">' + today.map((t) => taskRow(t)).join('') + '</ul>' +
-    (earlier.length ? '<h2 class="sec">Still open from earlier this week</h2><ul class="tasks">' + missedRows(earlier) + '</ul>' : '') +
-    weekProgress() + '</div>';
+    (groups.length ? (showAll ? '<h2 class="sec">Missed earlier</h2><ul class="tasks">' + groups.join('') + '</ul>' + (groups.length > EARLIER_SHOW ? '<button class="link quiet" data-action="earlier-toggle">Show fewer</button>' : '')
+      : '<button class="link line sec-link" data-action="earlier-toggle" data-testid="earlier-line">' + groups.length + ' missed earlier \u203a</button>') : '') +
+    weekLine() + '</div>';
+}
+// Former Half households, first open: one note, with "Even it out" only when the split is uneven (critique 4).
+function equalNote() {
+  if (!ui.equalNote) return '';
+  const uneven = !C.balanceStatus(state.household.members, state.household.chores).balanced;
+  return '<div class="equal-note" role="status" data-testid="equal-note"><p>Everyone now has an equal share. Move chores to even it out.</p><div class="row-links">' +
+    (uneven ? '<button class="btn small primary" data-action="even-out">Even it out</button>' : '') + '<button class="link quiet" data-action="equal-ok">OK</button></div></div>';
 }
 function weekTab() {
   const d = C.todayIndex(state, todayIso());
-  let html = '<div class="tab-body"><div class="today-head"><h1>This week</h1><p>' + fmtDate(state.week.start) + ' – ' + fmtDate(C.addDays(state.week.start, 6)) + '</p></div>' + personChips() + weekProgress();
+  const w = weekCounts();
+  const pct = w.total ? Math.round((w.done / w.total) * 100) : 0;
+  let html = '<div class="tab-body"><div class="today-head"><h1>This week</h1><p>' + fmtDate(state.week.start) + ' \u2013 ' + fmtDate(C.addDays(state.week.start, 6)) + '</p>' +
+    '<button class="week-line top" data-action="week-info" data-testid="week-line"><span>' + w.done + ' of ' + w.total + ' done \u203a</span><span class="hair"><i style="width:' + pct + '%"></i></span></button></div>' + personChips();
   for (let i = 0; i < 7; i++) {
-    const tasks = forPerson(C.tasksForDay(state, i));
-    html += '<section class="day ' + (i === d ? 'is-today' : '') + '"><h2 class="sec">' + DAY_LONG[i] + (i === d ? ' · today' : '') + '<span>' + tasks.reduce((s, t) => s + t.minutes, 0) + ' min</span></h2>' +
-      (tasks.length ? '<ul class="tasks compact">' + tasks.map((t) => taskRow(t)).join('') + '</ul>' : '<p class="empty">' + (i < (state.week.firstDay || 0) ? 'Before you started.' : 'Nothing planned.') + '</p>') + '</section>';
+    const tasks = forPerson(C.tasksForDay(state, i)).filter((t) => !t.letGo);
+    html += '<section class="day ' + (i === d ? 'is-today' : '') + (tasks.length ? '' : ' empty-day') + '"><h2 class="sec">' + DAY_LONG[i] + (i === d ? ' \u00b7 today' : '') + '</h2>' +
+      (tasks.length ? '<ul class="tasks compact">' + tasks.map((t) => taskRow(t, { icon: false, missed: i < d && !t.done, line: (i < d && !t.done ? 'Missed \u00b7 ' : '') + t.minutes + ' min' })).join('') + '</ul>' : '') + '</section>';
   }
   return html + '</div>';
 }
-// This week's chores per person, from this week's tasks (so a hand-over shows on the new owner).
+// This week's chores per person, from this week's tasks (so a hand-over shows on the new owner). Name-only chips.
 function weekChips(memberId) {
   const groups = new Map();
   for (const t of state.week.tasks) if (t.assigneeId === memberId && !t.letGo) (groups.get(t.choreId) || groups.set(t.choreId, []).get(t.choreId)).push(t);
@@ -457,61 +477,66 @@ function weekChips(memberId) {
     if (!c) return '';
     const open = g.find((t) => !t.done) || g[0];
     const allDone = g.every((t) => t.done);
-    const moved = g.some((t) => t.swapped) ? (g.some((t) => t.moved === 'handover') ? ' · handed over' : g.some((t) => t.moved === 'trade') ? ' · swapped' : ' · moved') : '';
-    return '<button class="cchip' + (allDone ? ' done' : '') + '" data-action="task-sheet" data-id="' + esc(open.id) + '">' + (allDone ? '<span class="ck" aria-hidden="true">✓</span><span class="sr">Done: </span>' : '') + choreIcon(c, 'inline') + esc(c.name) + (g.length > 1 ? ' ×' + g.length : '') + moved + (g.some((t) => t.carried) ? ' · carried over' : '') + '</button>';
+    return '<button class="cchip' + (allDone ? ' done' : '') + '" data-action="task-sheet" data-id="' + esc(open.id) + '">' + (allDone ? '<span class="ck" aria-hidden="true">' + checkSvg + '</span><span class="sr">Done: </span>' : '') + esc(c.name) + '</button>';
   }).join('') + '</div>';
 }
+const choreCount = (n) => n + ' chore' + (n === 1 ? '' : 's');
 function splitTab() {
   const { members, chores } = state.household;
   const plan = ui.splitView === 'plan';
-  const toggle = '<div class="seg split-view" role="group" aria-label="Show">' +
+  // Critique 1: chips stay visible for 2-3 people; at 4+ each row collapses behind "8 chores ›".
+  const collapse = members.length >= 4;
+  const toggle = '<div class="seg split-view quiet" role="group" aria-label="Show">' +
     [['week', 'This week'], ['plan', 'Every week']].map(([v, l]) => '<button class="' + ((plan ? 'plan' : 'week') === v ? 'on' : '') + '" data-action="split-view" data-view="' + v + '" aria-pressed="' + ((plan ? 'plan' : 'week') === v) + '">' + l + '</button>').join('') + '</div>';
-  if (plan) {
-    const st = C.balanceStatus(members, chores);
-    return '<div class="tab-body"><div class="today-head"><h1>Fair split</h1><p>The every-week plan: who usually does each chore.</p></div>' + toggle + statusCard(st, 'a week', members) +
-      members.map((m) => fairCard(m, st.loads[m.id], st.targets[m.id], st.total, { scale: barScale(st, members), chips: chipsFor(chores, m.id, 'chore-move') })).join('') +
-      '<div class="stack"><button class="btn ghost" data-action="balance">Rebalance every-week plan</button><button class="btn ghost" data-action="open-library">Edit chores</button></div>' +
-      '<p class="fine">Tap a chore to move it to someone else for every week. To trade just once, tap it in Today or Week.</p></div>';
-  }
-  // This week, after hand-overs, trades, carry-overs and let-go chores. Banner, minutes and owners share one source.
-  const wb = C.weekBalance(state);
-  return '<div class="tab-body"><div class="today-head"><h1>Fair split</h1><p>This week\u2019s chores, after any hand-overs and trades.</p></div>' + toggle + statusCard(wb, 'this week', members) +
-    members.map((m) => fairCard(m, wb.loads[m.id], wb.targets[m.id], wb.total, { scale: barScale(wb, members), done: wb.done[m.id], chips: weekChips(m.id) })).join('') +
-    '<div class="row-btns"><button class="btn ghost" data-action="open-library">Edit chores</button></div>' +
-    '<p class="fine">Tap a chore to hand it over or trade it this week. To change who does it every week, use Every week.</p></div>';
+  const opened = ui.splitOpen || {};
+  const st = plan ? C.balanceStatus(members, chores) : C.weekBalance(state);
+  const scale = barScale(st, members);
+  const rows = members.map((m) => {
+    const n = plan ? chores.filter((c) => c.assigneeId === m.id).length : new Set(state.week.tasks.filter((t) => t.assigneeId === m.id && !t.letGo).map((t) => t.choreId)).size;
+    return personRow(m, st.loads[m.id], scale, {
+      chips: plan ? chipsFor(chores, m.id, 'chore-move') : weekChips(m.id),
+      action: collapse ? 'split-open' : '', open: !!opened[m.id], label: choreCount(n), done: plan ? null : ((st.done && st.done[m.id]) || 0),
+      extra: !plan && (!collapse || opened[m.id]) && st.done && st.done[m.id] ? '<p class="pc-line">' + fmtMin(st.done[m.id]) + ' min done</p>' : '',
+    });
+  }).join('');
+  return '<div class="tab-body"><div class="today-head"><h1>Fair split</h1><p class="status" role="status">' + esc(verdict(st, members, plan ? 'Even every week' : COPY.evenWeek)) + '</p></div>' + toggle +
+    hintOnce('fair-split', plan ? 'Tap a chore to move it.' : 'Tap a chore to hand it over.') +
+    barKey(!plan) + '<div class="people-rows">' + rows + '</div>' +
+    (plan ? '<div class="stack"><button class="btn ghost" data-action="balance">Rebalance every-week plan</button></div>' : '') + '</div>';
 }
 function moreTab() {
-  const item = (action, ic, label, sub = '', cls = '') => '<li><button class="more-item ' + cls + '" data-action="' + action + '"><span aria-hidden="true">' + ic + '</span><span><b>' + label + '</b>' + (sub ? '<small>' + sub + '</small>' : '') + '</span></button></li>';
+  const item = (action, label, attrs = '') => '<li><button class="more-item" data-action="' + action + '"' + attrs + '><b>' + label + '</b>' + chev + '</button></li>';
   return '<div class="tab-body"><div class="today-head"><h1>More</h1></div><ul class="more">' +
-    item('open-people', '👥', 'Household & people', 'Names, shares, add or remove') +
-    item('open-library', '🧹', 'Chores', 'Add, remove or change minutes') +
-    item('open-history', '📅', 'Past weeks', state.history.length + ' saved') +
-    item('share', '🔗', 'Share a copy of this setup', 'A link that copies it once. Not live sync.') +
-    item('paste-share', '📋', 'Paste a share link') +
-    item('open-guide', '❓', esc(COPY.guideTitle), 'Pictures and steps. One-time copies, no sync.') +
-    item('backup', '💾', 'Save a backup file') +
-    item('restore', '📂', 'Restore from a backup file') +
-    item('about', 'ℹ️', 'About & privacy') +
-    item('delete-all', '🗑️', 'Delete all data', 'Removes everything from this device', 'danger') +
-    '</ul></div>';
+    item('open-people', 'Household &amp; people') +
+    item('open-library', 'Chores') +
+    (state.history.length ? item('open-history', 'Past weeks') : '') +
+    item('share-menu', 'Share') +
+    item('backup-menu', 'Backup') +
+    '</ul><div class="more-foot"><button class="link quiet" data-action="about">About &amp; privacy</button><p class="fine">Version ' + esc(BUILD) + '</p></div></div>';
 }
+// Thin monochrome line icons for the tab bar.
+const TAB_ICON = {
+  today: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/>',
+  week: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+  split: '<path d="M12 4v16M6 20h12M5 8h14"/><path d="M5 8l-2.5 6h5zM19 8l-2.5 6h5z"/>',
+  more: '<circle cx="5.5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18.5" cy="12" r="1.3"/>',
+};
 function home() {
-  const tabs = [['today', 'Today', '☀️'], ['week', 'Week', '🗓️'], ['split', 'Fair split', '⚖️'], ['more', 'More', '⋯']];
+  const tabs = [['today', 'Today'], ['week', 'Week'], ['split', 'Fair split'], ['more', 'More']];
   const body = { today: todayTab, week: weekTab, split: splitTab, more: moreTab }[ui.tab]();
-  return '<section class="screen home"><header class="home-head"><span class="mini">' + logo('small') + '<span class="hname">' + esc(state.household.name || 'Our home') + '</span></span>' + streakPill() + '</header>' +
-    '<main id="main">' + body + '</main>' +
-    '<nav class="tabbar" aria-label="Main">' + tabs.map(([id, label, ic]) => '<button data-action="tab" data-tab="' + id + '" class="' + (ui.tab === id ? 'on' : '') + '"' + (ui.tab === id ? ' aria-current="page"' : '') + '><span aria-hidden="true">' + ic + '</span>' + label + '</button>').join('') + '</nav></section>';
+  return '<section class="screen home"><main id="main">' + body + '</main>' +
+    '<nav class="tabbar" aria-label="Main">' + tabs.map(([id, label]) => '<button data-action="tab" data-tab="' + id + '" class="' + (ui.tab === id ? 'on' : '') + '"' + (ui.tab === id ? ' aria-current="page"' : '') + '><svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' + TAB_ICON[id] + '</svg>' + label + '</button>').join('') + '</nav></section>';
 }
 
 function people() {
   const ms = state.household.members;
-  return '<section class="screen setup"><div class="step-head">' + backBtn('close-sub') + '<span class="stepn">Household</span></div>' +
+  return '<section class="screen setup"><div class="step-head">' + backBtn('close-sub') + '</div>' +
     '<div class="head"><h1>Household &amp; people</h1><p>First names or nicknames only.</p></div>' +
-    '<label class="lbl" for="hh-name">Home name</label><div class="field"><span aria-hidden="true">🏠</span><input id="hh-name" data-field="hh-name" maxlength="30" value="' + esc(state.household.name) + '" placeholder="Our home"></div>' +
-    shareHead(ms.length + ' of ' + C.MAX_MEMBERS) + '<div class="people-list">' +
-    ms.map((m, i) => '<div class="person">' + avatar(m) + '<label class="sr" for="mn-' + i + '">Name</label><span class="pcol"><input id="mn-' + i + '" class="pname" placeholder="Add name" data-field="live-member-name" data-id="' + esc(m.id) + '" maxlength="24" value="' + esc(m.name) + '">' + pctLine(ms, m) + '</span>' +
-      seg('ls-' + i, m.share, i).replace(/set-share/g, 'live-share') + (ms.length > 1 ? '<button class="icon-btn sm" data-action="remove-member" data-id="' + esc(m.id) + '" aria-label="Remove ' + esc(m.name) + '">✕</button>' : '') + '</div>').join('') + '</div>' +
-    (ms.length < C.MAX_MEMBERS ? '<button class="btn ghost" data-action="add-member">+ Add a person</button>' : '') + '</section>';
+    '<label class="lbl small" for="hh-name">Home name</label><div class="field"><input id="hh-name" data-field="hh-name" maxlength="30" value="' + esc(state.household.name) + '" placeholder="Our home"></div>' +
+    '<div class="people-list">' +
+    ms.map((m, i) => '<div class="person has-text">' + avatar(m) + '<label class="sr" for="mn-' + i + '">Name</label><input id="mn-' + i + '" class="pname" placeholder="Add name" data-field="live-member-name" data-id="' + esc(m.id) + '" maxlength="24" value="' + esc(m.name) + '">' +
+      (ms.length > 1 ? '<button class="icon-btn sm" data-action="remove-member" data-id="' + esc(m.id) + '" aria-label="Remove ' + esc(m.name) + '">\u2715</button>' : '') + '</div>').join('') + '</div>' +
+    (ms.length < C.MAX_MEMBERS ? '<button class="link add-person" data-action="add-member">+ Add person</button>' : '') + '</section>';
 }
 function historyScreen() {
   const h = state.history;
@@ -528,140 +553,136 @@ function historyScreen() {
 export const APPLE_HOME_SCREEN_URL = 'https://support.apple.com/guide/iphone/turn-a-website-into-an-app-iphea86e5236/ios';
 /** The app's own address, with no share fragment or query (so it never carries a household). */
 export const appLink = () => location.origin + location.pathname;
-// Small drawings in the app's palette, decorative (the steps say everything).
-const art = (body) => '<svg class="guide-art" viewBox="0 0 160 96" aria-hidden="true" focusable="false">' + body + '</svg>';
-const phone = (x, fill = '#FFFFFF') => '<rect x="' + x + '" y="8" width="46" height="80" rx="9" fill="' + fill + '" stroke="#3B2A2F" stroke-width="3"/><rect x="' + (x + 17) + '" y="13" width="12" height="3" rx="1.5" fill="#3B2A2F"/>';
-const ART = {
-  app: art(phone(20) + '<rect x="31" y="30" width="24" height="24" rx="7" fill="#FF8A5B"/><path d="M37 42l4 4 8-9" stroke="#fff" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>' +
-    '<path d="M76 48h28" stroke="#B8432F" stroke-width="4" stroke-linecap="round"/><path d="M98 40l8 8-8 8" stroke="#B8432F" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>' +
-    phone(112, '#FFF1D6') + '<rect x="123" y="30" width="24" height="24" rx="7" fill="#FF8A5B" opacity=".45"/><text x="135" y="72" font-size="9" font-weight="800" text-anchor="middle" fill="#6E5850">new</text>'),
-  send: art(phone(20) + [30, 42, 54].map((y) => '<rect x="29" y="' + y + '" width="6" height="6" rx="2" fill="#2E7458"/><rect x="38" y="' + (y + 1) + '" width="20" height="4" rx="2" fill="#6E5850"/>').join('') +
-    '<path d="M76 48h28" stroke="#B8432F" stroke-width="4" stroke-linecap="round" stroke-dasharray="1 8"/><path d="M98 40l8 8-8 8" stroke="#B8432F" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>' +
-    phone(112) + [30, 42, 54].map((y) => '<rect x="121" y="' + y + '" width="6" height="6" rx="2" fill="none" stroke="#2E7458" stroke-width="1.6"/><rect x="130" y="' + (y + 1) + '" width="20" height="4" rx="2" fill="#6E5850"/>').join('')),
-  get: art(phone(20) + '<rect x="27" y="34" width="32" height="14" rx="4" fill="#E3F2EA"/><path d="M31 41h24" stroke="#2E7458" stroke-width="3" stroke-linecap="round"/>' +
-    '<rect x="70" y="26" width="36" height="46" rx="6" fill="#FFF1D6" stroke="#3B2A2F" stroke-width="3"/><rect x="80" y="21" width="16" height="9" rx="3" fill="#3B2A2F"/><path d="M78 44h20M78 54h14" stroke="#6E5850" stroke-width="3" stroke-linecap="round"/>' +
-    phone(112) + '<rect x="121" y="30" width="28" height="12" rx="4" fill="#FF8A5B"/><path d="M121 52h28M121 60h20" stroke="#6E5850" stroke-width="3" stroke-linecap="round"/>'),
-  home: art(phone(56, '#FFF1D6') + [0, 1, 2].map((r) => [0, 1].map((c) => '<rect x="' + (64 + c * 16) + '" y="' + (24 + r * 16) + '" width="11" height="11" rx="3" fill="' + (r === 2 && c === 1 ? '#FF8A5B' : '#E3D3C6') + '"/>').join('')).join('') +
-    '<path d="M112 70 C 128 64, 130 50, 108 63" stroke="#B8432F" stroke-width="3" fill="none" stroke-linecap="round"/><path d="M104 58l4 6-7 2" stroke="#B8432F" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'),
-};
 const q = (label) => '\u201c' + esc(label) + '\u201d';
 function guide() {
   const ready = state.phase === 'ready';
   const steps = (list) => '<ol class="guide-steps">' + list.map((s) => '<li>' + s + '</li>').join('') + '</ol>';
-  // From the welcome screen the reader has a list to get, so that part comes first; numbers follow the order shown.
-  const order = ui.guideGetFirst ? ['get', 'app', 'send', 'home'] : ['app', 'send', 'get', 'home'];
-  const parts = {};
-  const sec = (id, title, body) => { parts[id] = { title, body }; return ''; };
-  const show = (id, n) => '<section class="guide-sec" id="guide-' + id + '" aria-labelledby="guide-' + id + '-h">' + ART[id] + '<h2 id="guide-' + id + '-h"><span class="guide-n" aria-hidden="true">' + n + '</span>' + parts[id].title + '</h2>' + parts[id].body + '</section>';
-  return '<section class="screen setup guide"><div class="step-head">' + backBtn('guide-back') + '<span class="stepn">Help</span></div>' +
-    '<div class="head"><h1>' + esc(COPY.guideTitle) + '</h1><p>' + esc(APP_NAME) + ' has no accounts. Each phone keeps its own list.</p></div>' +
-    '<p class="note" data-testid="no-sync">A shared chore list is a one-time copy. Check-offs, swaps and later changes don\u2019t sync between phones.</p>' +
-    (sec('app', 'Share the app for their own list',
-      steps(['Send them this link. They start fresh with an empty list.', 'They open it, tap ' + q(COPY.welcomeCta) + ' and pick their own chores.']) +
-      '<label class="lbl" for="app-link">Link to ' + esc(APP_NAME) + '</label><input id="app-link" class="input" readonly value="' + esc(appLink()) + '">' +
-      '<p class="ok" id="app-link-msg" role="status"></p><div class="stack"><button class="btn primary" data-action="share-app">Share ' + esc(APP_NAME) + '</button></div>') +
-    sec('send', 'Send a copy of your chore list',
-      steps(['In More, tap ' + q('Share a copy of this setup') + '.', 'Tap ' + q('Copy link') + ', then paste it in a message.', 'They get your home name, first names and chores, as their own copy.']) +
-      (ready ? '<div class="stack"><button class="btn ghost" data-action="share">Share a copy of this setup</button></div>'
-        : '<p class="fine">Set up your household first, then come back here.</p>')) +
-    sec('get', 'Get someone else\u2019s chore list',
-      // Two paths, each numbered on its own. Labels match the app: intro Skip, welcome paste button, More item,
-      // paste sheet, replace confirm (only with a household), then the three setup steps.
-      '<h3 class="guide-path">In the Home Screen app</h3>' +
+  const rows = {
+    app: ['Share ' + esc(APP_NAME), '',
+      steps(['Send them a link to ' + esc(APP_NAME) + '. They start fresh with an empty list.', 'They open it, tap ' + q(COPY.welcomeCta) + ' and pick their own chores.']) +
+      '<p class="ok" id="app-link-msg" role="status"></p><div class="stack"><button class="btn primary" data-action="share-app">Share ' + esc(APP_NAME) + '</button></div>'],
+    send: ['Send a copy of my list', '',
+      steps(['In More, tap ' + q('Share') + ', then ' + q('Share a copy of this setup') + '.', 'Tap ' + q('Copy link') + ', then paste it in a message.', 'They get your home name, first names and chores, as their own copy.']) +
+      (ready ? '<div class="stack"><button class="btn ghost" data-action="share">Share a copy of this setup</button></div>' : '<p class="fine">Set up your household first, then come back here.</p>')],
+    get: ['Get a list someone sent', '',
       steps(['Press and hold the link they sent and tap ' + q('Copy Link') + '. Don\u2019t open it, or it opens in Safari.',
         'Open ' + esc(APP_NAME) + ' from your Home Screen. If the intro shows, tap ' + q('Skip') + '.',
-        'Tap ' + q(COPY.welcomeShare) + ' Already have a household? Go to More and tap ' + q('Paste a share link') + ' instead.',
+        'Tap ' + q(COPY.welcomeMore) + ', then ' + q('Paste a share link') + '. Already have a household? Go to More \u203a Share instead.',
         'Paste the link and tap ' + q('Use this setup') + '. If you already have a household, tap ' + q('Use the copy') + '.',
-        'Review it: tap ' + q('Continue') + ', ' + q('Next →') + ', then ' + q('Start my week') + '.']) +
-      '<h3 class="guide-path">In Safari</h3>' +
-      steps(['Tap the link they sent. ' + esc(APP_NAME) + ' opens in Safari with their setup. If you already have a household there, tap ' + q('Use the copy') + '.',
-        'Review it: tap ' + q('Continue') + ', ' + q('Next →') + ', then ' + q('Start my week') + '.']) +
+        'Review it: tap ' + q('Continue') + ', ' + q('Next') + ', then ' + q('Start my week') + '.']) +
+      '<details class="guide-alt"><summary>Using Safari instead?</summary>' +
+      steps(['Tap the link they sent. ' + esc(APP_NAME) + ' opens in Safari with their setup. If you already have a household there, tap ' + q('Use the copy') + '.']) + '</details>' +
       '<p class="fine">A copy replaces the household on that phone only when you tap ' + q('Start my week') + '. Save a backup first if you want to keep it.</p>' +
-      '<div class="stack"><button class="btn ghost" data-action="paste-share">Paste a share link</button></div>') +
-    sec('home', 'Add ' + esc(APP_NAME) + ' to your Home Screen',
-      '<p class="fine"><b>Do this first, before you set up.</b> A household set up in Safari stays in Safari.</p>' +
-      steps(['Open ' + esc(APP_NAME) + ' in Safari.', 'Tap the ••• button, then tap ' + q('Share') + '. (With the Bottom or Top tab layout, tap the Share button.)',
+      '<div class="stack"><button class="btn ghost" data-action="paste-share">Paste a share link</button></div>'],
+    home: ['Add to Home Screen', 'A household set up in Safari stays in Safari.',
+      '<p class="fine"><b>Do this first, before you set up.</b></p>' +
+      steps(['Open ' + esc(APP_NAME) + ' in Safari.', 'Tap the \u2022\u2022\u2022 button, then tap ' + q('Share') + '. (With the Bottom or Top tab layout, tap the Share button.)',
         'Scroll down and tap ' + q('Add to Home Screen') + '. Not there? Tap ' + q('Edit Actions') + ' at the bottom and add it.',
         'Turn on ' + q('Open as Web App') + ', then tap ' + q('Add') + '.', 'Open ' + esc(APP_NAME) + ' from its new Home Screen icon.']) +
-      '<p class="fine"><a href="' + APPLE_HOME_SCREEN_URL + '" target="_blank" rel="noopener">Apple\u2019s steps for adding a website to the Home Screen</a> (needs internet).</p>')) +
-    order.map((id, i) => show(id, i + 1)).join('') +
+      '<p class="fine"><a href="' + APPLE_HOME_SCREEN_URL + '" target="_blank" rel="noopener">Apple\u2019s steps for adding a website to the Home Screen</a> (needs internet).</p>'],
+  };
+  // From Welcome the reader has a list to get, so that row comes first, already open.
+  const order = ui.guideGetFirst ? ['get', 'app', 'send', 'home'] : ['app', 'send', 'get', 'home'];
+  return '<section class="screen setup guide"><div class="step-head">' + backBtn('guide-back') + '</div>' +
+    '<div class="head"><h1>' + esc(COPY.guideTitle) + '</h1><p data-testid="no-sync">' + esc(COPY.noSync) + '</p></div>' +
+    '<div class="guide-rows">' + order.map((id) => '<details class="guide-sec" id="guide-' + id + '"' + (ui.guideGetFirst && id === 'get' ? ' open' : '') + '><summary><span><b>' + rows[id][0] + '</b>' + (rows[id][1] ? '<small>' + esc(rows[id][1]) + '</small>' : '') + '</span>' + chev + '</summary><div class="guide-body">' + rows[id][2] + '</div></details>').join('') + '</div>' +
     '</section>';
 }
 
 // ---------- sheets ----------
+const closeLink = (label = 'Close') => '<button class="link close" data-action="close-sheet">' + label + '</button>';
+const sheetRow = (action, label, attrs = '') => '<button class="sheet-row" data-action="' + action + '"' + attrs + '><span>' + label + '</span>' + chev + '</button>';
 function sheetHtml() {
   const s = ui.sheet;
   if (!s) return '';
   let inner = '';
   if (s.kind === 'confirm') {
-    inner = '<h2 id="sheet-title">' + esc(s.title) + '</h2><p>' + esc(s.body) + '</p><div class="stack"><button class="btn ' + (s.danger ? 'danger' : 'primary') + '" data-action="confirm-yes">' + esc(s.yes) + '</button><button class="btn ghost" data-action="close-sheet">Cancel</button></div>';
+    inner = '<h2 id="sheet-title">' + esc(s.title) + '</h2><p>' + esc(s.body) + '</p><div class="stack"><button class="btn ' + (s.danger ? 'danger' : 'primary') + '" data-action="confirm-yes">' + esc(s.yes) + '</button>' + closeLink('Cancel') + '</div>';
   } else if (s.kind === 'info') {
-    inner = '<h2 id="sheet-title">' + esc(s.title) + '</h2>' + s.html + '<div class="stack"><button class="btn ghost" data-action="close-sheet">Close</button></div>';
+    inner = '<h2 id="sheet-title">' + esc(s.title) + '</h2>' + s.html + '<div class="stack">' + closeLink() + '</div>';
+  } else if (s.kind === 'week-info') {
+    inner = '<h2 id="sheet-title">This week</h2>' + weekInfoHtml() + '<div class="stack">' + closeLink() + '</div>';
+  } else if (s.kind === 'recap') {
+    inner = recapBody() + '<div class="stack">' + closeLink() + '</div>';
+  } else if (s.kind === 'welcome-more') {
+    inner = '<h2 id="sheet-title">' + esc(COPY.welcomeMore) + '</h2><div class="sheet-rows">' +
+      sheetRow('paste-share', 'Paste a share link') + sheetRow('open-guide', esc(COPY.guideGetLink), ' data-part="get"') + sheetRow('restore', 'Restore from a backup file') + '</div>' +
+      '<p class="fine note-home">On iPhone, Safari and a Home Screen app keep separate data. To move a household, save a backup file in More, then restore it in the other.</p><div class="stack">' + closeLink() + '</div>';
+  } else if (s.kind === 'share-menu') {
+    inner = '<h2 id="sheet-title">Share</h2><p class="fine">' + esc(COPY.noSync) + '</p><div class="sheet-rows">' +
+      sheetRow('share', 'Share a copy of this setup') + sheetRow('paste-share', 'Paste a share link') + sheetRow('open-guide', esc(COPY.guideTitle)) + '</div><div class="stack">' + closeLink() + '</div>';
+  } else if (s.kind === 'backup-menu') {
+    inner = '<h2 id="sheet-title">Backup</h2><div class="sheet-rows">' + sheetRow('backup', 'Save a backup file') + sheetRow('restore', 'Restore from a backup file') + '</div><div class="stack">' + closeLink() + '</div>';
   } else if (s.kind === 'chore') {
     const c = s.chore;
     inner = '<h2 id="sheet-title">' + (s.isNew ? 'Add your own chore' : 'Edit ' + esc(c.name)) + '</h2>' +
-      (s.isNew ? '<label class="lbl" for="cf-name">Name</label><input id="cf-name" class="input" maxlength="40" value="' + esc(c.name) + '" placeholder="e.g. Water plants">' +
-        '<label class="lbl" for="cf-room">Room</label><select id="cf-room" class="input">' + ROOMS.map((r) => '<option' + (r === c.room ? ' selected' : '') + '>' + esc(r) + '</option>').join('') + '</select>' : '') +
-      '<label class="lbl" for="cf-min">Minutes each time</label><input id="cf-min" class="input" type="number" inputmode="numeric" min="1" max="600" value="' + c.minutes + '">' +
-      '<label class="lbl" for="cf-freq">How often</label><select id="cf-freq" class="input">' + FREQS.map(([v, l]) => '<option value="' + v + '"' + (v === c.timesPerWeek ? ' selected' : '') + '>' + l + '</option>').join('') +
+      (s.isNew ? '<label class="lbl small" for="cf-name">Name</label><input id="cf-name" class="input" maxlength="40" value="' + esc(c.name) + '" placeholder="e.g. Water plants">' +
+        '<label class="lbl small" for="cf-room">Room</label><select id="cf-room" class="input">' + ROOMS.map((r) => '<option' + (r === c.room ? ' selected' : '') + '>' + esc(r) + '</option>').join('') + '</select>' : '') +
+      '<label class="lbl small" for="cf-min">Minutes each time</label><input id="cf-min" class="input" type="number" inputmode="numeric" min="1" max="600" value="' + c.minutes + '">' +
+      '<label class="lbl small" for="cf-freq">How often</label><select id="cf-freq" class="input">' + FREQS.map(([v, l]) => '<option value="' + v + '"' + (v === c.timesPerWeek ? ' selected' : '') + '>' + l + '</option>').join('') +
       (FREQS.some(([v]) => v === c.timesPerWeek) ? '' : '<option value="' + c.timesPerWeek + '" selected>' + freqLabel(c.timesPerWeek) + '</option>') + '</select>' +
-      '<p class="err" id="cf-err" role="alert"></p><div class="stack"><button class="btn primary" data-action="save-chore">' + (s.isNew ? 'Add chore' : 'Save') + '</button><button class="btn ghost" data-action="close-sheet">Cancel</button></div>';
+      '<p class="err" id="cf-err" role="alert"></p><div class="stack"><button class="btn primary" data-action="save-chore">' + (s.isNew ? 'Add chore' : 'Save') + '</button>' + closeLink('Cancel') + '</div>';
   } else if (s.kind === 'move') {
-    // s.choreId, s.scope: 'draft' | 'live'
     const members = s.scope === 'draft' ? ui.draft.members : state.household.members;
     const chores = s.scope === 'draft' ? draftSplit() : state.household.chores;
     const c = chores.find((x) => x.id === s.choreId);
     const byId = new Map(members.map((m) => [m.id, m]));
+    // The fairest first, the current owner last and muted. One line each: their weekly minutes after the move.
     const opts = C.moveOptions(members, chores, c.id);
-    inner = '<h2 id="sheet-title" class="with-icon">' + choreIcon(c, 'head') + '<span>Move ' + esc(c.name) + '</span></h2><p>For every week. Fairest choice first.</p><div class="choices">' +
-      opts.map((o, k) => {
+    const sorted = [...opts.filter((o) => !o.current), ...opts.filter((o) => o.current)];
+    inner = '<h2 id="sheet-title" class="with-icon">' + choreIcon(c, 'head') + '<span>Move ' + esc(c.name) + '</span></h2><p>' + minLine(c.minutes, c.timesPerWeek) + ' \u00b7 every week</p><div class="choices">' +
+      sorted.map((o) => {
         const m = byId.get(o.memberId);
-        return '<button class="choice ' + (o.current ? 'on' : '') + '" data-action="move-to" data-id="' + esc(m.id) + '">' + avatar(m, 'sm') + '<b>' + esc(m.name) + (o.current ? ' <em class="tag">Has it now</em>' : k === 0 && o.fair ? ' <em class="tag best">Fairest</em>' : '') + '</b><span>' +
-          totalLine(o.total, o.target, 'a week') + '</span></button>';
-      }).join('') + '</div><div class="stack"><button class="btn ghost" data-action="close-sheet">Cancel</button></div>';
+        return '<button class="choice ' + (o.current ? 'on muted' : '') + '" data-action="move-to" data-id="' + esc(m.id) + '">' + avatar(m, 'sm') + '<b>' + esc(m.name) + '</b><span>' + (o.current ? 'Has it now \u00b7 ' : '') + fmtMin(o.total) + ' min a week</span></button>';
+      }).join('') + '</div><div class="stack">' + closeLink('Cancel') + '</div>';
   } else if (s.kind === 'task') {
     const t = state.week.tasks.find((x) => x.id === s.taskId);
     const c = t && choreOf(t.choreId);
     if (!t || !c) { ui.sheet = null; return ''; }
     const isMember = state.household.members.some((m) => m.id === t.assigneeId);
-    // A grouped missed row: this sheet is about the oldest open one, out of the group's open misses.
     const group = (s.group || []).map((id) => state.week.tasks.find((x) => x.id === id)).filter((x) => x && !x.done && !x.letGo);
     const grouped = group.length > 1 && group[0].id === t.id;
-    // Done chores can't be handed over or traded.
     const others = isMember && !t.done ? state.household.members.filter((m) => m.id !== t.assigneeId) : [];
     const ho = others.length ? C.handOverOptions(state, t.id) : [];
-    const trade = C.tradeOptions(state, t.id);
+    const trade = t.done ? [] : C.tradeOptions(state, t.id);
     const mOf = (id) => state.household.members.find((m) => m.id === id);
-    inner = '<h2 id="sheet-title" class="with-icon">' + choreIcon(c, 'head') + '<span>' + esc(c.name) + '</span></h2><p>' + DAY_LONG[t.day] + (grouped ? ', 1 of ' + group.length + ' missed' : '') + ' · ' + t.minutes + ' min · ' + esc(memberName(t.assigneeId)) + '</p>' +
+    const earlierDay = !t.done && !t.letGo && t.day < C.todayIndex(state, todayIso());
+    inner = '<h2 id="sheet-title" class="with-icon">' + choreIcon(c, 'head') + '<span>' + esc(c.name) + '</span></h2><p>' + DAY_LONG[t.day] + (grouped ? ', 1 of ' + group.length + ' missed' : '') + ' \u00b7 ' + t.minutes + ' min \u00b7 ' + esc(memberName(t.assigneeId)) + '</p>' +
       (t.letGo ? '<p class="note">Let go. It doesn\u2019t count as done. Check it off if it got done after all.</p>' : '') +
-      (grouped ? '<div class="stack"><button class="btn primary" data-action="toggle-task" data-id="' + esc(t.id) + '" data-close="1">Check off ' + DAY_LONG[t.day] + '</button>' +
-        '<button class="btn ghost" data-action="did-once" data-ids="' + esc(group.map((x) => x.id).join(' ')) + '">Did it once, let the rest go</button></div>' :
-      '<div class="stack"><button class="btn ' + (t.done ? 'ghost' : 'primary') + '" data-action="toggle-task" data-id="' + esc(t.id) + '" data-close="1">' + (t.done ? 'Mark not done' : 'Check off') + '</button>' +
-      (!t.done && !t.letGo && t.day < C.todayIndex(state, todayIso()) ? '<button class="btn ghost" data-action="let-go" data-ids="' + esc(t.id) + '" data-close="1">Let it go</button>' : '') + '</div>') +
-      (others.length ? '<p class="lbl">Hand it over this week · fairest first</p><div class="choices">' + ho.map((o, k) => { const m = mOf(o.memberId);
-        return '<button class="choice" data-action="hand-over" data-id="' + esc(m.id) + '">' + avatar(m, 'sm') + '<b>' + esc(m.name) + (k === 0 ? ' <em class="tag best">Fairest</em>' : '') + '</b><span>' + totalLine(o.total, o.target, 'this week') + '</span></button>'; }).join('') + '</div>' : '') +
-      (trade.length ? '<details class="trade"><summary>Or trade for one of theirs · fairest first</summary><div class="choices">' + trade.slice(0, 40).map((o, k) => {
+      '<div class="stack"><button class="btn ' + (t.done ? 'ghost' : 'primary') + '" data-action="toggle-task" data-id="' + esc(t.id) + '" data-close="1">' + (t.done ? 'Mark not done' : earlierDay || grouped ? 'Check off ' + DAY_LONG[t.day] : 'Check off') + '</button>' +
+      (grouped ? '<button class="link quiet" data-action="did-once" data-ids="' + esc(group.map((x) => x.id).join(' ')) + '">Did it once, let the rest go</button>'
+        : earlierDay ? '<button class="link quiet" data-action="let-go" data-ids="' + esc(t.id) + '" data-close="1">Let it go</button>' : '') + '</div>' +
+      (others.length ? '<div class="choices">' + ho.map((o) => { const m = mOf(o.memberId);
+        return '<button class="choice" data-action="hand-over" data-id="' + esc(m.id) + '">' + avatar(m, 'sm') + '<b>Hand over to ' + esc(m.name) + '</b></button>'; }).join('') + '</div>' : '') +
+      (trade.length ? '<details class="trade"><summary>Trade instead \u203a</summary><div class="choices">' + trade.slice(0, 40).map((o) => {
         const x = state.week.tasks.find((y) => y.id === o.taskId);
         const xc = choreOf(x.choreId);
-        return '<button class="choice" data-action="trade" data-id="' + esc(x.id) + '"><span class="tic sm" aria-hidden="true">' + choreIcon(xc) + '</span><b>' + esc(xc.name) + ' (' + C.DAY_NAMES[x.day] + ') · ' + esc(memberName(x.assigneeId)) + (k === 0 ? ' <em class="tag best">Fairest</em>' : '') + '</b><span>' + esc(memberName(x.assigneeId)) + ' ' + totalLine(o.total, o.target, 'this week', true) + '</span></button>';
+        return '<button class="choice" data-action="trade" data-id="' + esc(x.id) + '"><b>' + esc(xc.name) + '</b><span>' + C.DAY_NAMES[x.day] + ' \u00b7 ' + esc(memberName(x.assigneeId)) + ' \u00b7 ' + x.minutes + ' min</span></button>';
       }).join('') + '</div></details>' : '') +
-      '<div class="stack"><button class="btn ghost" data-action="chore-move" data-id="' + esc(c.id) + '">Move this chore for every week</button><button class="btn ghost" data-action="close-sheet">Close</button></div>';
+      (t.done ? '' : '<details class="more-opts"><summary>More options</summary><div class="stack"><button class="btn ghost" data-action="chore-move" data-id="' + esc(c.id) + '">Move this chore for every week</button></div></details>') +
+      '<div class="stack">' + closeLink() + '</div>';
   } else if (s.kind === 'share') {
     inner = '<h2 id="sheet-title">Share a copy of this setup</h2><p class="warn">' + esc(COPY.shareWarning) + '</p>' +
-      '<label class="lbl" for="share-link">Link</label><textarea id="share-link" class="input" rows="3" readonly>' + esc(s.link) + '</textarea>' +
-      '<p class="ok" id="share-msg" role="status"></p><div class="stack"><button class="btn primary" data-action="copy-share">Copy link</button><button class="btn ghost" data-action="close-sheet">Close</button></div>';
+      '<label class="lbl small" for="share-link">Link</label><textarea id="share-link" class="input" rows="3" readonly>' + esc(s.link) + '</textarea>' +
+      '<p class="ok" id="share-msg" role="status"></p><div class="stack"><button class="btn primary" data-action="copy-share">Copy link</button>' + closeLink() + '</div>';
   } else if (s.kind === 'paste') {
     inner = '<h2 id="sheet-title">Paste a share link</h2><p>This makes your own copy of someone\u2019s setup: home name, first names and chores. It doesn\u2019t sync.</p>' +
-      '<label class="lbl" for="paste-in">Share link</label><textarea id="paste-in" class="input" rows="3" placeholder="https://…#share=…"></textarea><p class="err" id="paste-err" role="alert"></p>' +
-      '<div class="stack"><button class="btn primary" data-action="use-share">Use this setup</button><button class="btn ghost" data-action="close-sheet">Cancel</button></div>';
+      '<label class="lbl small" for="paste-in">Share link</label><textarea id="paste-in" class="input" rows="3" placeholder="https://\u2026#share=\u2026"></textarea><p class="err" id="paste-err" role="alert"></p>' +
+      '<div class="stack"><button class="btn primary" data-action="use-share">Use this setup</button>' + closeLink('Cancel') + '</div>';
   }
-  return '<div class="scrim" data-action="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">' + inner + '</div>';
+  return '<div class="scrim" data-action="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><span class="grabber" aria-hidden="true"></span>' + inner + '</div>';
 }
 
 // ---------- render ----------
+// Scroll fade: chip rows get a soft right-edge fade only while more chips sit past the edge.
+function updateFades(root = $app) {
+  root.querySelectorAll('.chips, .packs').forEach((r) => r.classList.toggle('fade-r', r.scrollWidth - r.clientWidth - r.scrollLeft > 2));
+}
+document.addEventListener('scroll', (e) => { const t = e.target; if (t && t.classList && (t.classList.contains('chips') || t.classList.contains('packs'))) t.classList.toggle('fade-r', t.scrollWidth - t.clientWidth - t.scrollLeft > 2); }, true);
+addEventListener('resize', () => updateFades());
 function render() {
   const screens = { splash, intro, welcome, setup1, library, setup3, home, people, history: historyScreen, guide };
-  const toast = ui.toast && !ui.sheet ? '<div class="toast' + (ui.toast.fading ? ' fading' : '') + '" role="status"><span>' + esc(ui.toast.text) + '</span>' + (ui.toast.undo ? '<button data-action="undo">Undo</button>' : '') + '</div>' : '';
+  const toast = ui.toast && (!ui.sheet || ui.sheet.kind === 'recap') ? '<div class="toast' + (ui.toast.fading ? ' fading' : '') + '" role="status"><span>' + esc(ui.toast.text) + '</span>' + (ui.toast.undo ? '<button data-action="undo">Undo</button>' : '') + '</div>' : '';
   const active = document.activeElement && document.activeElement.id;
   $app.innerHTML = screens[ui.screen]() + sheetHtml() + toast;
   saveDraftNow();
@@ -669,6 +690,7 @@ function render() {
   fitBottomBar();
   syncSheetHistory();
   if (ui.screen === 'intro') introMount();
+  updateFades();
   if (ui.sheet && !ui.sheet.focused) {
     ui.sheet.focused = true;
     const f = $app.querySelector('.sheet input, .sheet textarea, .sheet button');
@@ -713,7 +735,7 @@ function saveDraftNow() {
   S.saveDraft(localStorage, ui.draft, ui.screen);
 }
 // After resuming, the note takes the subtitle's place, so the form doesn't move down under the fixed Continue bar.
-const headSub = (text) => (ui.resumed && ui.resumed === ui.screen ? '<p class="resumed" role="status">Picked up where you left off. <button class="link inline" data-action="start-fresh">Start fresh</button></p>' : '<p>' + text + '</p>');
+const headSub = () => (ui.resumed && ui.resumed === ui.screen ? '<p class="resumed" role="status">Picked up where you left off. <button class="link inline" data-action="start-fresh">Start fresh</button></p>' : '');
 const go = (screen) => { if (ui.resumed && screen !== ui.resumed) ui.resumed = null; if (ui.toast && ui.toast.undoFn && screen !== ui.screen) ui.toast = null; ui.screen = screen; ui.sheet = null; render(); window.scrollTo(0, 0); };
 
 let lastToggle = { id: null, t: 0 };
@@ -758,17 +780,25 @@ const actions = {
   'to-welcome': () => go('welcome'),
   'start-setup': () => { if (!ui.draft) { ui.draft = newDraft(); stash = new Map(); } go('setup1'); },
   'people-plus': () => { const d = ui.draft; unfreeze(d); if (d.members.length < C.MAX_MEMBERS) { const n = d.members.length + 1; d.members.push({ id: nextMemberId(d.members), name: '', share: 1 }); render(); } },
-  'people-minus': () => { unfreeze(ui.draft); if (ui.draft.members.length > C.MIN_MEMBERS) { const gone = ui.draft.members.pop(); for (const k in ui.draft.pins) if (ui.draft.pins[k] === gone.id) delete ui.draft.pins[k]; render(); } },
-  'share-help': () => {
-    ui.sheet = { kind: 'info', title: 'Full and Half', html: '<p>Chores are split by the minutes they take. Full does a full share. Half does half as much as a Full person, not half of all the chores.</p>' +
-      '<p class="example"><b>Example:</b> 150 minutes of chores a week, one person on Full and one on Half. Full gets 100 minutes, Half gets 50.</p>' +
-      '<p>You can change this anytime in More \u203a Household &amp; people.</p>' };
+  'remove-person': (el) => {
+    const d = ui.draft; const i = +el.dataset.i;
+    if (d.members.length <= C.MIN_MEMBERS) return;
+    unfreeze(d);
+    const before = { members: d.members.map((m) => ({ ...m })), pins: { ...d.pins } };
+    const gone = d.members.splice(i, 1)[0];
+    for (const k in d.pins) if (d.pins[k] === gone.id) delete d.pins[k];
+    ui.toast = { text: 'Removed ' + (S.cleanText(gone.name, 24) || 'person'), undo: true, undoFn: () => { d.members = before.members; d.pins = before.pins; } };
     render();
   },
-  'set-share': (el) => { unfreeze(ui.draft); ui.draft.members[+el.dataset.i].share = +el.dataset.share; render(); },
   'setup-next1': () => {
     const d = ui.draft;
-    d.members.forEach((m, i) => { m.name = S.cleanText(m.name, 24) || (i === 0 ? 'Me' : 'Person ' + (i + 1)); });
+    // Continue needs two names; empty extra rows are dropped.
+    if (namedCount(d.members) < C.MIN_MEMBERS) return;
+    unfreeze(d);
+    const gone = new Set(d.members.filter((m) => !S.cleanText(m.name, 24)).map((m) => m.id));
+    d.members = d.members.filter((m) => !gone.has(m.id));
+    d.members.forEach((m) => { m.name = S.cleanText(m.name, 24); });
+    for (const k in d.pins) if (gone.has(d.pins[k])) delete d.pins[k];
     ui.lib = libState(d.selected, 'setup');
     go('library');
   },
@@ -782,6 +812,7 @@ const actions = {
     render();
   },
   // A pack adds its chores and becomes the outlined one. A second tap on it takes them out again, with Undo.
+  'hint-dismiss': (el) => { ui.hints = ui.hints || {}; ui.hints[el.dataset.id] = false; render(); },
   'toggle-pack': (el) => {
     const p = PACKS.find((x) => x.id === el.dataset.id);
     const L = ui.lib;
@@ -860,7 +891,16 @@ const actions = {
   },
   'let-go': (el) => { if (el.dataset.close) ui.sheet = null; commitWithUndo(C.letGoTasks(state, el.dataset.ids.split(' '))); },
   'recap-carry': (el) => commitWithUndo(C.carryOver(state, el.dataset.id, todayIso())),
-  'recap-dismiss': () => commit(C.dismissRecap(state)),
+  'recap-dismiss': () => { ui.sheet = null; commit(C.dismissRecap(state)); },
+  'open-recap': () => { ui.sheet = { kind: 'recap' }; render(); },
+  'week-info': () => { ui.sheet = { kind: 'week-info' }; render(); },
+  'earlier-toggle': () => { ui.earlierOpen = !ui.earlierOpen; render(); },
+  'split-open': (el) => { ui.splitOpen = { ...(ui.splitOpen || {}), [el.dataset.id]: !(ui.splitOpen || {})[el.dataset.id] }; render(); },
+  'even-out': () => { ui.equalNote = false; commitWithUndo(C.rebalance(state, { clearPins: true })); },
+  'equal-ok': () => { ui.equalNote = false; render(); },
+  'welcome-more': () => { ui.sheet = { kind: 'welcome-more' }; render(); },
+  'share-menu': () => { ui.sheet = { kind: 'share-menu' }; render(); },
+  'backup-menu': () => { ui.sheet = { kind: 'backup-menu' }; render(); },
   'split-view': (el) => { ui.splitView = el.dataset.view; render(); },
   'start-fresh': () => { S.clearDraft(localStorage); stash = new Map(); ui.draft = newDraft(); ui.lib = null; ui.resumed = null; go('setup1'); },
   'task-sheet': (el) => { ui.sheet = { kind: 'task', taskId: el.dataset.id, group: el.dataset.group ? el.dataset.group.split(' ') : null }; render(); },
@@ -898,15 +938,10 @@ const actions = {
       msg.textContent = 'Link copied. Paste it in a message.';
     } catch (e) {
       if (e && e.name === 'AbortError') return; // closed the share sheet
-      document.getElementById('app-link').select();
-      msg.textContent = 'Select the link above and copy it.';
+      msg.textContent = 'Copy this link: ' + url;
     }
   },
   'close-sub': () => { ui.tab = 'more'; go('home'); },
-  'live-share': (el) => {
-    const m = state.household.members[+el.dataset.i];
-    commitWithUndo(C.updateMembers(state, state.household.members.map((x) => (x.id === m.id ? { ...x, share: +el.dataset.share } : x)), 'Share changed'));
-  },
   'add-member': () => {
     const ms = state.household.members;
     commitWithUndo(C.addMember(state, { id: nextMemberId(ms), name: 'Person ' + (ms.length + 1), share: 1 }));
@@ -949,7 +984,7 @@ const actions = {
   },
   restore: () => document.getElementById('restore-file').click(),
   about: () => {
-    ui.sheet = { kind: 'info', title: 'About ' + APP_NAME, html: '<p>' + esc(COPY.welcomeBody) + '</p><p>Everything is free. There are no accounts, no tracking, and no servers: your household lives only on this device. Use first names or nicknames.</p><p>On iPhone, a Home Screen app keeps its data separate from Safari. To move a household, save a backup or share a link and open it in the other one.</p>' };
+    ui.sheet = { kind: 'info', title: 'About ' + APP_NAME, html: '<p>' + esc(COPY.welcomeBody) + '</p><p>Everything is free. There are no accounts, no tracking, and no servers: your household lives only on this device. Use first names or nicknames.</p><p>On iPhone, a Home Screen app keeps its data separate from Safari. To move a household, save a backup or share a link and open it in the other one.</p><button class="link danger" data-action="delete-all">Delete all data</button>' };
     render();
   },
   'delete-all': () => confirmSheet('Delete all data?', 'This removes your household, chores and past weeks from this device. Save a backup first if you might want them back.', 'Delete everything', () => {
@@ -1004,7 +1039,13 @@ $app.addEventListener('input', (e) => {
   const el = e.target;
   switch (el.dataset.field) {
     case 'home-name': ui.draft.name = el.value; saveDraftNow(); break;
-    case 'member-name': ui.draft.members[+el.dataset.i].name = el.value; saveDraftNow(); liveAvatar(el, ui.draft.members[+el.dataset.i]); break;
+    case 'member-name': {
+      ui.draft.members[+el.dataset.i].name = el.value; saveDraftNow(); liveAvatar(el, ui.draft.members[+el.dataset.i]);
+      el.closest('.person')?.classList.toggle('has-text', !!el.value.trim());
+      const next = document.getElementById('setup-next1');
+      if (next) next.disabled = namedCount(ui.draft.members) < C.MIN_MEMBERS;
+      break;
+    }
     case 'live-member-name': { const m = state.household.members.find((x) => x.id === el.dataset.id); if (m) liveAvatar(el, { ...m, name: el.value }); break; }
     case 'lib-q':
       ui.lib.q = el.value;
@@ -1021,6 +1062,9 @@ $app.addEventListener('change', (e) => {
     commitWithUndo(C.updateMembers(state, state.household.members.map((m) => (m.id === el.dataset.id ? { ...m, name } : m)), 'Name changed'));
   }
 });
+let swipeY = null;
+$app.addEventListener('touchstart', (e) => { const sh = e.target.closest('.sheet'); swipeY = sh && sh.scrollTop <= 0 ? e.touches[0].clientY : null; }, { passive: true });
+$app.addEventListener('touchend', (e) => { if (swipeY != null && ui.sheet && e.changedTouches[0].clientY - swipeY > 90) { ui.sheet = null; render(); } swipeY = null; }, { passive: true });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && ui.sheet) { ui.sheet = null; render(); }
 });

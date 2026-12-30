@@ -11,19 +11,21 @@ export const SHARE_PARAM = 'share';
 export const COPY = {
   splashStatus: 'Setting up your home\u2026',
   intro: [
-    { title: 'Split chores fairly, by the minute', body: 'Chores are shared by how long they take and each person\u2019s share.' },
-    { title: 'Tap to add your chores', body: 'Pick from the library or starter packs, or add your own.' },
-    { title: 'Check off as you go', body: 'See Today and Week, swap chores, and undo a tap anytime.' },
+    { title: 'Split chores fairly, by the minute' },
+    { title: 'Tap to add your chores' },
   ],
   welcomeTitle: 'Welcome to ' + APP_NAME,
-  welcomeBody: 'No account needed. Your household is saved on this device.',
+  welcomeBody: 'No account needed. Saved on this device.',
   welcomeCta: 'Set up my household',
-  welcomeShare: 'Have a share link? Paste it to copy a setup.',
-  balanced: 'Everyone\u2019s load is balanced',
-  // Not balanced: one neutral line naming each person's distance from target.
-  offTarget: (name, diff) => name + ': ' + Math.abs(diff) + ' min ' + (diff < 0 ? 'under' : 'over') + ' target',
+  welcomeMore: 'Have a link or backup?',
+  equalNote: 'Shares are now equal',
+  // One status line: even, or name who has more.
+  evenWeek: 'Even this week',
+  evenSplit: (each) => 'Even split \u00b7 about ' + each + ' min each a week',
+  hasMore: (name, diff, other) => name + ' has ' + diff + ' min more' + (other ? ' than ' + other : ''),
   freshWeek: 'Fresh week!',
   guideTitle: 'How to share or get a chore list',
-  guideGetLink: 'Got a chore list from someone? How to get it',
+  guideGetLink: 'How to get a chore list',
+  noSync: 'One-time copy. Doesn\u2019t sync.',
   shareWarning: 'Anyone with this link can see your household name, first names, and chores. It copies the setup once. It does not sync.',
 };
