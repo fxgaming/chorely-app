@@ -1,7 +1,7 @@
 // Persistence and validation at the boundary: localStorage, backup files, share links.
-import { STORAGE_KEY, SHARE_PARAM, APP_NAME } from './config.js?v=16';
-import { ICON_IDS, GENERIC_ICON } from './chore-icon-ids.js?v=16';
-import { MAX_MEMBERS, MIN_MEMBERS, MAX_CHORES, RECAP_MAX, weekStartOf, emptyState, splitChores, buildWeekTasks } from './core.js?v=16';
+import { STORAGE_KEY, SHARE_PARAM, APP_NAME } from './config.js?v=17';
+import { ICON_IDS, GENERIC_ICON } from './chore-icon-ids.js?v=17';
+import { MAX_MEMBERS, MIN_MEMBERS, MAX_CHORES, RECAP_MAX, weekStartOf, emptyState, splitChores, buildWeekTasks } from './core.js?v=17';
 
 const NAME_MAX = 24;
 const KNOWN_ICONS = new Set(ICON_IDS);
@@ -104,12 +104,18 @@ export function validateState(raw, todayIso) {
   }));
   const s = raw.streak || {};
   const recap = validRecap(raw.recap, start, choreIds);
+  // Preview: per-day records for the daily streak. Odd entries are dropped, never the household.
+  const dayLog = (Array.isArray(raw.dayLog) ? raw.dayLog : [])
+    .filter((e) => isObj(e) && isIso(e.d) && isNum(e.t, 0, 1e4) && isNum(e.n, 0, 1e4))
+    .map((e) => ({ d: e.d, t: Math.floor(e.t), n: Math.min(Math.floor(e.n), Math.floor(e.t)) }))
+    .slice(-371);
   return {
     ...base,
     phase,
     household: { name: cleanText(h.name, 30), members, chores: split },
     week: firstDay ? { start, firstDay, tasks, formerNames } : { start, tasks, formerNames },
     history,
+    ...(dayLog.length ? { dayLog } : {}),
     streak: {
       current: isNum(s.current, 0, 1e4) ? Math.floor(s.current) : 0,
       best: isNum(s.best, 0, 1e4) ? Math.floor(s.best) : 0,

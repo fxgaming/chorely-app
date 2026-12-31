@@ -1,8 +1,8 @@
 // Chorely UI: renders screens into #app and wires events by delegation.
-import { APP_NAME, TAGLINE, COPY, SHARE_PARAM, STORAGE_KEY } from './config.js?v=16';
-import * as C from './core.js?v=16';
-import * as S from './store.js?v=16';
-import { CHORES as LIBRARY, PACKS, ROOMS, DEFAULT_PACK_ID } from './library.js?v=16';
+import { APP_NAME, TAGLINE, COPY, SHARE_PARAM, STORAGE_KEY } from './config.js?v=17';
+import * as C from './core.js?v=17';
+import * as S from './store.js?v=17';
+import { CHORES as LIBRARY, PACKS, ROOMS, DEFAULT_PACK_ID } from './library.js?v=17';
 
 // ---------- helpers ----------
 const $app = document.getElementById('app');
@@ -347,20 +347,35 @@ function setup3() {
 
 // ---------- home tabs ----------
 const letGoLink = (ids, label) => '<button class="link letgo-btn" data-action="let-go" data-ids="' + esc(ids.join(' ')) + '" aria-label="' + esc(label) + '">Let go</button>';
+// Screen-reader route to the hold preview ("More options"), visually hidden.
+const moreBtn = (id, group = '') => '<button class="sr more-btn" data-action="task-peek" data-id="' + esc(id) + '"' + (group ? ' data-group="' + esc(group) + '"' : '') + ' aria-haspopup="dialog">More options</button>';
+// One-time quiet hint until the first preview opens (kept apart from the household, like other hints).
+const HOLD_HINT_KEY = 'chorely:hold-hint';
+function holdHintDone() {
+  if (ui.holdHintDone) return true;
+  try { return localStorage.getItem(HOLD_HINT_KEY) === '1'; } catch { return false; }
+}
+function holdHintHtml() {
+  return holdHintDone() ? '' : '<p class="hold-hint" data-testid="hold-hint">Hold a chore for more</p>';
+}
+function markHoldHintDone() {
+  ui.holdHintDone = true;
+  try { localStorage.setItem(HOLD_HINT_KEY, '1'); } catch { /* blocked */ }
+}
 const checkSvg = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 /** A chore row: check circle, (icon), name, one quiet gray line, neutral initial. */
-function taskRow(t, { icon = true, line = '', letGo = false, missed = false } = {}) {
+function taskRow(t, { icon = true, line = '', letGo = false, missed = false, hideOwner = false } = {}) {
   const c = choreOf(t.choreId);
   if (!c) return '';
   const m = { id: t.assigneeId, name: memberName(t.assigneeId) };
   const sub = line || (t.minutes + ' min');
   return '<li class="task ' + (t.done ? 'done' : t.letGo ? 'letgo' : '') + (missed ? ' missed' : '') + '">' +
     '<button class="check" data-action="toggle-task" data-id="' + esc(t.id) + '" role="checkbox" aria-checked="' + t.done + '" aria-label="' + esc(c.name) + ', ' + esc(m.name) + '">' + checkSvg + '</button>' +
-    '<button class="task-main" data-action="task-sheet" data-id="' + esc(t.id) + '">' + (icon ? '<span class="tic" aria-hidden="true">' + choreIcon(c) + '</span>' : '') + '<span class="tx"><b>' + esc(c.name) + '</b><small>' + esc(sub) + '</small></span>' + avatar(m, 'sm') + '</button>' +
-    (letGo ? letGoLink([t.id], 'Let go of ' + c.name + ' (' + DAY_LONG[t.day] + ')') : '') + '</li>';
+    '<button class="task-main" data-action="task-sheet" data-hold="1" aria-haspopup="dialog" data-id="' + esc(t.id) + '">' + (icon ? '<span class="tic" aria-hidden="true">' + choreIcon(c) + '</span>' : '') + '<span class="tx"><b>' + esc(c.name) + '</b><small>' + esc(sub) + '</small></span>' + (hideOwner ? '' : avatar(m, 'sm')) + '</button>' +
+    (letGo ? letGoLink([t.id], 'Let go of ' + c.name + ' (' + DAY_LONG[t.day] + ')') : '') + moreBtn(t.id) + '</li>';
 }
 /** Missed chores: repeats of the same chore for the same person are one row, let go together. */
-function missedRows(tasks) {
+function missedRows(tasks, hideOwner = false) {
   const groups = new Map();
   for (const t of tasks) {
     const k = t.choreId + '|' + t.assigneeId;
@@ -368,24 +383,23 @@ function missedRows(tasks) {
     groups.get(k).push(t);
   }
   return [...groups.values()].map((g) => {
-    if (g.length === 1) return taskRow(g[0], { line: 'Missed ' + DAY_LONG[g[0].day] + ' \u00b7 ' + g[0].minutes + ' min', letGo: true, missed: true });
+    if (g.length === 1) return taskRow(g[0], { line: 'Missed ' + DAY_LONG[g[0].day] + ' \u00b7 ' + g[0].minutes + ' min', letGo: true, missed: true, hideOwner });
     const c = choreOf(g[0].choreId);
     if (!c) return '';
     const m = { id: g[0].assigneeId, name: memberName(g[0].assigneeId) };
     return '<li class="task group missed" data-testid="missed-group">' +
-      '<button class="task-main" data-action="task-sheet" data-id="' + esc(g[0].id) + '" data-group="' + esc(g.map((t) => t.id).join(' ')) + '"><span class="tic" aria-hidden="true">' + choreIcon(c) + '</span><span class="tx"><b>' + esc(c.name) + '</b><small>Missed ' + g.map((t) => C.DAY_NAMES[t.day]).join(', ') + '</small></span>' + avatar(m, 'sm') + '</button>' +
-      letGoLink(g.map((t) => t.id), 'Let go of all ' + g.length + ' ' + c.name) + '</li>';
+      '<button class="task-main" data-action="task-sheet" data-hold="1" aria-haspopup="dialog" data-id="' + esc(g[0].id) + '" data-group="' + esc(g.map((t) => t.id).join(' ')) + '"><span class="tic" aria-hidden="true">' + choreIcon(c) + '</span><span class="tx"><b>' + esc(c.name) + '</b><small>Missed ' + g.map((t) => C.DAY_NAMES[t.day]).join(', ') + '</small></span>' + (hideOwner ? '' : avatar(m, 'sm')) + '</button>' +
+      letGoLink(g.map((t) => t.id), 'Let go of all ' + g.length + ' ' + c.name) + moreBtn(g[0].id, g.map((t) => t.id).join(' ')) + '</li>';
   });
 }
 // Monday recap, opened from one line on Today: what got done, one plain streak line, then what can be carried over.
 function recapBody() {
   const r = C.recapFor(state);
   if (!r) return '';
-  const weeks = (n) => n + ' week' + (n === 1 ? '' : 's');
-  const streak = r.why === 'kept' ? 'Streak kept: ' + weeks(r.streak) + ' in a row.'
-    : r.why === 'reset' ? 'Fewer than ' + Math.round(C.GOOD_WEEK_RATE * 10) + ' in 10 chores got done, so a new streak starts this week.'
-    : r.why === 'skipped' ? APP_NAME + ' wasn\u2019t opened for ' + weeks(r.skipped) + ', so a new streak starts this week.'
-    : (r.streak > 0 ? 'Still a ' + weeks(r.streak) + ' streak. ' : '') + 'Your first week was only ' + r.days + ' day' + (r.days === 1 ? '' : 's') + ', so it didn\u2019t count toward the streak.';
+  // Preview: the daily streak is the only streak shown. Quiet, and it names a rest day if last week used one.
+  const ds = C.dailyStreak(state, todayIso());
+  const streak = (ds.current >= 2 ? ds.current + '-day streak.' : ds.current === 1 ? 'Daily streak: 1 day.' : 'A new daily streak starts with the next finished day.') +
+    (C.restDayUsedIn(state, todayIso(), r.weekStart) ? ' Rest day used.' : '');
   const items = r.missed.map((x) => ({ x, c: choreOf(x.choreId), st: C.carryStatus(state, x) })).filter((i) => i.c && i.st !== 'gone');
   const carry = items.filter((i) => i.st === 'open' || i.st === 'carried');
   const back = items.filter((i) => i.st === 'due');
@@ -422,31 +436,61 @@ function weekCounts() {
 function weekLine() {
   const w = weekCounts();
   const pct = w.total ? Math.round((w.done / w.total) * 100) : 0;
-  return '<button class="week-line" data-action="week-info" data-testid="week-line"><span>Week: ' + w.done + ' of ' + w.total + ' \u203a</span><span class="hair"><i style="width:' + pct + '%"></i></span></button>';
+  return '<button class="week-line" data-action="week-info" data-testid="week-line"><span>This week \u00b7 ' + w.done + ' of ' + w.total + ' done \u203a</span><span class="hair"><i style="width:' + pct + '%"></i></span></button>';
 }
 function weekInfoHtml() {
   const w = weekCounts();
-  const need = Math.ceil(w.total * C.GOOD_WEEK_RATE);
-  const short = 7 - (state.week.firstDay || 0) <= C.SHORT_WEEK_DAYS;
-  const s = state.streak;
+  // Preview: one streak only, the daily one. The weekly count stays as plain progress.
+  const ds = C.dailyStreak(state, todayIso());
   return '<p class="big-line">' + w.done + ' of ' + w.total + ' done' + (w.letGo ? ' \u00b7 ' + w.letGo + ' let go' : '') + '</p>' +
-    '<p>' + (!w.total ? 'Nothing due before Monday. Your first full week starts then.' : short ? 'A short first week doesn\u2019t count toward the streak. Your first full week starts Monday.' : w.done >= need ? 'Streak kept! Everything else is a bonus.' : 'Finish ' + need + ' together to keep the streak going.') + '</p>' +
-    '<p class="fine">' + (s.current > 0 ? s.current + '-week household streak.' : 'New streak this week.') + ' Best: ' + s.best + ' week' + (s.best === 1 ? '' : 's') + '.</p>';
+    '<p>' + (!w.total ? 'Nothing due before Monday. Your first full week starts then.' : 'A day counts toward the daily streak when every chore that day is done. One missed day a week is a rest day.') + '</p>' +
+    '<p class="fine">' + (ds.current > 0 ? ds.current + '-day streak.' : 'No daily streak yet.') + ' Best: ' + ds.best + ' day' + (ds.best === 1 ? '' : 's') + '.</p>';
 }
 const EARLIER_SHOW = 3;
+// Preview: done chores sink below open ones only when Today is next opened (tab switch, filter
+// change or reload), never right after a tap, so a row never jumps under the finger.
+let todayOrder = null;
+function orderToday(today, d) {
+  const key = state.week.start + '|' + d + '|' + ui.person;
+  if (!todayOrder || todayOrder.key !== key) {
+    const ids = [...today.filter((t) => !t.done), ...today.filter((t) => t.done)].map((t) => t.id);
+    todayOrder = { key, ids };
+  }
+  const rank = new Map(todayOrder.ids.map((id, i) => [id, i]));
+  for (const t of today) if (!rank.has(t.id)) { todayOrder.ids.push(t.id); rank.set(t.id, rank.size); }
+  return [...today].sort((a, b) => rank.get(a.id) - rank.get(b.id));
+}
 function todayTab() {
   const d = C.todayIndex(state, todayIso());
   const today = forPerson(C.tasksForDay(state, d));
   const earlier = forPerson(C.openEarlier(state, todayIso()));
   const open = today.filter((t) => !t.done).length;
-  const groups = missedRows(earlier);
+  const done = today.length - open;
+  // Preview: owner badges hide when a person chip is picked, or when every chore on screen
+  // (today and missed earlier) belongs to one person. On Everyone that one owner is named once.
+  const owners = new Set([...today, ...earlier].map((t) => t.assigneeId));
+  const oneOwner = owners.size === 1 && state.household.members.length > 1;
+  const hideOwner = ui.person !== 'all' || oneOwner;
+  const onceId = ui.person === 'all' && oneOwner ? [...owners][0] : null;
+  const rows = orderToday(today, d);
+  const groups = missedRows(earlier, hideOwner);
   const showAll = groups.length <= EARLIER_SHOW || ui.earlierOpen;
-  return '<div class="tab-body"><div class="today-head"><p class="hh hname">' + esc(state.household.name || 'Our home') + '</p><h1>' + DAY_LONG[d] + '</h1><p>' + (today.length ? (open ? open + ' left today' : 'All done today') : 'Nothing due today.') + '</p>' + recapLine() + '</div>' +
-    equalNote() + personChips() +
-    '<ul class="tasks" aria-label="Today\u2019s chores">' + today.map((t) => taskRow(t)).join('') + '</ul>' +
+  // Preview: small, calm daily streak under the header line. Hidden below 2 days.
+  const dsNow = C.dailyStreak(state, todayIso());
+  const streakLine = dsNow.current >= 2 ? '<p class="day-streak" data-testid="day-streak">' + dsNow.current + '-day streak</p>' : '';
+  const head = !today.length ? 'Nothing due today.'
+    : open ? done + ' of ' + today.length + ' done today'
+    : earlier.length ? 'Today\u2019s chores done' : 'All done today';
+  const chips = personChips();
+  const chipRow = onceId && chips
+    ? '<div class="chips-row">' + chips + '<span class="owner-once" data-testid="owner-once">' + esc(memberName(onceId)) + '\u2019s chores</span></div>'
+    : chips;
+  return '<div class="tab-body today-body"><div class="today-head"><p class="hh hname">' + esc(state.household.name || 'Our home') + '</p><h1>' + DAY_LONG[d] + '</h1><p>' + head + '</p>' + streakLine + recapLine() + '</div>' +
+    equalNote() + chipRow +
+    '<ul class="tasks" aria-label="Today\u2019s chores">' + rows.map((t) => taskRow(t, { hideOwner })).join('') + '</ul>' +
     (groups.length ? (showAll ? '<h2 class="sec">Missed earlier</h2><ul class="tasks">' + groups.join('') + '</ul>' + (groups.length > EARLIER_SHOW ? '<button class="link quiet" data-action="earlier-toggle">Show fewer</button>' : '')
       : '<button class="link line sec-link" data-action="earlier-toggle" data-testid="earlier-line">' + groups.length + ' missed earlier \u203a</button>') : '') +
-    weekLine() + '</div>';
+    holdHintHtml() + weekLine() + '</div>';
 }
 // Former Half households, first open: one note, with "Even it out" only when the split is uneven (critique 4).
 function equalNote() {
@@ -466,7 +510,7 @@ function weekTab() {
     html += '<section class="day ' + (i === d ? 'is-today' : '') + (tasks.length ? '' : ' empty-day') + '"><h2 class="sec">' + DAY_LONG[i] + (i === d ? ' \u00b7 today' : '') + '</h2>' +
       (tasks.length ? '<ul class="tasks compact">' + tasks.map((t) => taskRow(t, { icon: false, missed: i < d && !t.done, line: (i < d && !t.done ? 'Missed \u00b7 ' : '') + t.minutes + ' min' })).join('') + '</ul>' : '') + '</section>';
   }
-  return html + '</div>';
+  return html + holdHintHtml() + '</div>';
 }
 // This week's chores per person, from this week's tasks (so a hand-over shows on the new owner). Name-only chips.
 function weekChips(memberId) {
@@ -541,7 +585,7 @@ function people() {
 function historyScreen() {
   const h = state.history;
   return '<section class="screen setup"><div class="step-head">' + backBtn('close-sub') + '</div>' +
-    '<div class="head"><h1>Past weeks</h1><p>Best household streak: ' + state.streak.best + ' week' + (state.streak.best === 1 ? '' : 's') + '.</p></div>' +
+    '<div class="head"><h1>Past weeks</h1><p>Best daily streak: ' + C.dailyStreak(state, todayIso()).best + ' day' + (C.dailyStreak(state, todayIso()).best === 1 ? '' : 's') + '.</p></div>' +
     (h.length ? h.map((e) => '<details class="hist"><summary><b>Week of ' + fmtDate(e.weekStart) + '</b><span>' + e.tasksDone + ' of ' + e.tasksTotal + ' done</span></summary><ul>' +
       e.members.map((m) => '<li><span>' + esc(m.name) + '</span><span>' + fmtMin(m.done) + ' of ' + fmtMin(m.assigned) + ' min</span></li>').join('') + '</ul></details>').join('')
       : '<p class="empty">Your first week will show up here after it ends.</p>') + '</section>';
@@ -587,6 +631,206 @@ function guide() {
     '<div class="head"><h1>' + esc(COPY.guideTitle) + '</h1><p data-testid="no-sync">' + esc(COPY.noSync) + '</p></div>' +
     '<div class="guide-rows">' + order.map((id) => '<details class="guide-sec" id="guide-' + id + '"' + (ui.guideGetFirst && id === 'get' ? ' open' : '') + '><summary><span><b>' + rows[id][0] + '</b>' + (rows[id][1] ? '<small>' + esc(rows[id][1]) + '</small>' : '') + '</span>' + chev + '</summary><div class="guide-body">' + rows[id][2] + '</div></details>').join('') + '</div>' +
     '</section>';
+}
+
+// ---------- hold-to-preview (iOS context menu) ----------
+// Line icons on the right of each row, iOS style.
+const PEEK_ICONS = {
+  done: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  undo: '<path d="M9 14.5L4.5 10 9 5.5"/><path d="M4.5 10h10a5 5 0 0 1 0 10H11"/>',
+  hand: '<circle cx="9" cy="8" r="3.4"/><path d="M3 20c0-3.3 2.7-6 6-6 1.2 0 2.3.3 3.2.9"/><path d="M14.5 17.5h6.5M18.5 15l2.5 2.5-2.5 2.5"/>',
+  trade: '<path d="M7.5 3.5L4 7l3.5 3.5"/><path d="M4 7h13"/><path d="M16.5 13.5L20 17l-3.5 3.5"/><path d="M20 17H7"/>',
+  person: '<circle cx="12" cy="8" r="3.4"/><path d="M5.2 20c0-3.6 3-6.4 6.8-6.4s6.8 2.8 6.8 6.4"/>',
+  letgo: '<circle cx="12" cy="12" r="8.5"/><path d="M9.2 9.2l5.6 5.6M14.8 9.2l-5.6 5.6"/>',
+  once: '<circle cx="12" cy="12" r="8.5"/><path d="M8.4 12.3l2.5 2.5 4.8-5"/>',
+  chev: '<path d="M9.5 5.5L16 12l-6.5 6.5"/>',
+  back: '<path d="M14.5 5.5L8 12l6.5 6.5"/>',
+};
+const peekIcon = (k) => '<svg class="pi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + PEEK_ICONS[k] + '</svg>';
+const peekRow = (action, label, icon, attrs = '', cls = '') => '<button class="peek-act' + cls + '" data-action="' + action + '"' + attrs + '><span class="pl">' + label + '</span>' + peekIcon(icon) + '</button>';
+function peekInner(s) {
+  const t = state.week.tasks.find((x) => x.id === s.taskId);
+  const c = t && choreOf(t.choreId);
+  if (!t || !c) return '';
+  const isMember = state.household.members.some((m) => m.id === t.assigneeId);
+  const group = (s.group || []).map((id) => state.week.tasks.find((x) => x.id === id)).filter((x) => x && !x.done && !x.letGo);
+  const grouped = group.length > 1 && group[0].id === t.id;
+  const others = isMember && !t.done ? state.household.members.filter((m) => m.id !== t.assigneeId) : [];
+  const ho = others.length ? C.handOverOptions(state, t.id) : [];
+  const trade = t.done ? [] : C.tradeOptions(state, t.id);
+  const mOf = (id) => state.household.members.find((m) => m.id === id);
+  const earlierDay = !t.done && !t.letGo && t.day < C.todayIndex(state, todayIso());
+  const owner = { id: t.assigneeId, name: memberName(t.assigneeId) };
+  const status = t.done ? 'Done' : t.letGo ? 'Let go' : grouped ? 'Missed ' + group.map((x) => C.DAY_NAMES[x.day]).join(', ') : earlierDay ? 'Missed ' + C.DAY_NAMES[t.day] : '';
+  const showOwner = !s.from || s.from.owner;
+  // The same chore card, lifted: check circle, icon, name, one gray line, owner badge only if the card has one.
+  const card = '<div class="peek-card task' + (t.done ? ' done' : t.letGo ? ' letgo' : '') + (earlierDay || grouped ? ' missed' : '') + '"><span class="peek-glow" aria-hidden="true"></span>' +
+    '<span class="check" aria-hidden="true">' + checkSvg + '</span>' +
+    '<div class="task-main"><span class="tic" aria-hidden="true">' + choreIcon(c) + '</span><span class="tx"><b id="sheet-title" role="heading" aria-level="2">' + esc(c.name) + '</b><small>' + t.minutes + ' min \u00b7 ' + esc(freqLabel(c.timesPerWeek)) + (status ? ' \u00b7 ' + status : '') + '</small>' +
+    (t.letGo ? '<small class="peek-note">Doesn\u2019t count as done</small>' : '') + '</span>' + (showOwner ? avatar(owner, 'sm') : '') + '</div></div>';
+  const check = peekRow('toggle-task', t.done ? 'Mark not done' : earlierDay || grouped ? 'Check off ' + DAY_LONG[t.day] : 'Check off', t.done ? 'undo' : 'done', ' data-id="' + esc(t.id) + '" data-close="1"') +
+    (grouped ? peekRow('did-once', 'Did it once, let the rest go', 'once', ' data-ids="' + esc(group.map((x) => x.id).join(' ')) + '"') : '');
+  const people = ho.map((o) => peekRow('hand-over', 'Hand over to ' + esc(mOf(o.memberId).name), 'hand', ' data-id="' + esc(o.memberId) + '"')).join('');
+  // Trade is an iOS-style submenu: it swaps the menu for a back row and the four fairest swaps (never the same chore).
+  const swaps = trade.filter((o) => { const x = state.week.tasks.find((y) => y.id === o.taskId); return x && x.choreId !== t.choreId; });
+  const move = t.done ? '' : peekRow('chore-move', 'Change who does it', 'person', ' data-id="' + esc(c.id) + '"');
+  // Destructive last, after a thicker gap, like iOS.
+  const danger = earlierDay && !grouped ? '<div class="peek-sep" aria-hidden="true"></div>' + peekRow('let-go', 'Let it go', 'letgo', ' data-ids="' + esc(t.id) + '" data-close="1"', ' danger') : '';
+  let menu;
+  if (s.sub === 'trade' && swaps.length) {
+    const shown = s.subAll ? swaps : swaps.slice(0, 4);
+    menu = '<button class="peek-act peek-back" data-action="peek-back" aria-label="Back to actions">' + peekIcon('back') + '<span class="pl">' + (() => { const who = [...new Set(swaps.map((o) => o.memberId))]; return who.length === 1 ? 'Trade with ' + esc(memberName(who[0])) : 'Trade'; })() + '</span></button>' + shown.map((o) => {
+      const x = state.week.tasks.find((y) => y.id === o.taskId);
+      return '<button class="peek-act sub" data-action="trade" data-id="' + esc(x.id) + '"><span class="pl">' + esc(choreOf(x.choreId).name) + '<small>' + C.DAY_NAMES[x.day] + ' \u00b7 ' + esc(memberName(x.assigneeId)) + ' \u00b7 ' + x.minutes + ' min</small></span></button>';
+    }).join('') + (shown.length < swaps.length ? peekRow('peek-all', 'Show all ' + swaps.length, 'chev') : '');
+  } else {
+    menu = check + people + (swaps.length ? peekRow('peek-sub', 'Trade instead', 'chev', ' aria-haspopup="menu"', ' has-sub') : '') + move + danger;
+  }
+  return card + '<div class="peek-menu' + (s.sub === 'trade' ? ' in-sub' : '') + '" role="group" aria-label="Actions">' + menu + '</div>';
+}
+// The card's real spot and size, undoing the press-down scale it may have right now.
+function peekFrom(el) {
+  const card = el && (el.closest('.task') || el);
+  if (!card) return null;
+  const r = card.getBoundingClientRect();
+  let k = 1;
+  try { const tf = getComputedStyle(card).transform; if (tf && tf !== 'none') k = new DOMMatrix(tf).a || 1; } catch { /* old engine */ }
+  const w = r.width / k, h = r.height / k;
+  return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h, k, owner: !!card.querySelector('.task-main .av') };
+}
+// Swaps the menu for the Trade submenu (or back) in place, with a short cross-fade.
+function peekSub(sub) {
+  if (!ui.sheet || !ui.sheet.peek) return;
+  ui.sheet.sub = sub; ui.sheet.subAll = false;
+  render();
+  const m = $app.querySelector('.peek-menu');
+  if (!m) return;
+  const first = m.querySelector('.peek-act'); if (first) first.focus({ preventScroll: true });
+  if (m.animate && !reduceMotion()) m.animate([{ opacity: .3, transform: 'scale(.97)' }, { opacity: 1, transform: 'none' }], { duration: 180, easing: MENU_SPRING });
+}
+function openPeek(id, group, fromEl) {
+  const from = peekFrom(fromEl);
+  markHoldHintDone();
+  ui.sheet = { kind: 'task', peek: true, taskId: id, group: group || null, from };
+  render();
+}
+const PEEK_GAP = 10;
+const PEEK_SCALE = 1.03;
+let peekLast = null;
+// Places the lifted card where it was (moved up only as far as needed) and the menu right under it,
+// or above it near the bottom. Measured once per open; later renders reuse the spot so nothing jumps.
+function layoutPeek(fresh = false) {
+  const s = ui.sheet;
+  const peek = $app.querySelector('.peek');
+  if (!s || !s.peek || !peek) return;
+  const card = peek.querySelector('.peek-card');
+  const menu = peek.querySelector('.peek-menu');
+  if (!card || !menu) return;
+  const src = $app.querySelector('.task-main[data-hold][data-id="' + CSS.escape(s.taskId) + '"]');
+  if (src) src.closest('.task').classList.add('peek-src');
+  const vw = document.documentElement.clientWidth, vh = window.innerHeight;
+  const ps = getComputedStyle(peek);
+  const topM = parseFloat(ps.paddingTop) || 12, botM = vh - (parseFloat(ps.paddingBottom) || 12);
+  const f = s.from || { left: 16, top: vh * 0.3, width: Math.min(vw - 32, 420), height: 64, k: 1, owner: true };
+  card.style.left = f.left + 'px';
+  card.style.width = f.width + 'px';
+  if (fresh || !s.lay) {
+    card.style.top = '0px';
+    menu.style.maxHeight = 'none';
+    const ch = card.offsetHeight, mh = menu.offsetHeight, mw = menu.offsetWidth;
+    const sc = reduceMotion() ? 1 : PEEK_SCALE; // reduced motion: no lift scale
+    const grow = ch * (sc - 1) / 2;
+    const gap = PEEK_GAP + grow;
+    let top = Math.max(f.top, topM + grow);
+    let below = true;
+    if (top + ch + gap + mh <= botM) below = true;
+    else if (top - gap - mh >= topM) below = false;
+    else top = Math.max(topM + grow, botM - mh - gap - ch);
+    // Menu lines up with the lifted card's visible left edge (the card is scaled 1.03 about its center).
+    const left = Math.max(12, Math.min(f.left - f.width * (sc - 1) / 2, vw - 12 - mw));
+    s.lay = { top, below, left, ch, gap, dy: f.top - top, topM, botM, vh };
+  }
+  const L = s.lay;
+  card.style.top = L.top + 'px';
+  menu.style.left = L.left + 'px';
+  if (L.below) {
+    const mt = L.top + L.ch + L.gap;
+    menu.style.top = mt + 'px'; menu.style.bottom = 'auto';
+    menu.style.maxHeight = Math.max(132, L.botM - mt) + 'px';
+    menu.style.transformOrigin = 'top left';
+  } else {
+    menu.style.top = 'auto'; menu.style.bottom = (L.vh - (L.top - L.gap)) + 'px';
+    menu.style.maxHeight = Math.max(132, L.top - L.gap - L.topM) + 'px';
+    menu.style.transformOrigin = 'bottom left';
+  }
+  peekLast = { taskId: s.taskId, lay: L };
+}
+const reduceMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+const PEEK_SPRING = 'cubic-bezier(.2,.9,.25,1.15)';
+const MENU_SPRING = 'cubic-bezier(.2,.9,.25,1.1)';
+const MENU_FROM = 0.6;
+const BLUR_ON = 'blur(16px) saturate(1.3)';
+// Open: transform and opacity only. The card springs from its pressed size in place to 1.03,
+// the menu grows out of its corner, and the blur fades in under them.
+function animatePeek() {
+  const s = ui.sheet;
+  if (!s || !s.peek || s.animated) return;
+  s.animated = true;
+  const peek = $app.querySelector('.peek');
+  const scrim = $app.querySelector('.peek-scrim');
+  if (!peek) return;
+  if (reduceMotion() || !peek.animate) { peek.classList.add('peek-fade'); if (scrim) scrim.classList.add('peek-fade'); if (peek.animate) peekBlur(true, 200); return; }
+  const card = peek.querySelector('.peek-card');
+  const menu = peek.querySelector('.peek-menu');
+  const glow = peek.querySelector('.peek-glow');
+  const k = s.from ? s.from.k : 1;
+  const dy = s.lay ? s.lay.dy : 0;
+  if (s.from) card.animate([{ transform: 'translateY(' + dy + 'px) scale(' + k + ')' }, { transform: 'scale(' + PEEK_SCALE + ')' }], { duration: 350, easing: PEEK_SPRING });
+  else card.animate([{ opacity: 0, transform: 'scale(.96)' }, { opacity: 1, transform: 'scale(' + PEEK_SCALE + ')' }], { duration: 300, easing: PEEK_SPRING });
+  if (glow) glow.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, easing: 'ease-out' });
+  // Backdrop first (0-120 ms), then the menu grows out of the card's corner from 0.6 and is opaque by 180 ms,
+  // so it is never full size and see-through over a sharp list.
+  if (scrim) scrim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, easing: 'ease-out' });
+  peekBlur(true, 120);
+  menu.animate([{ transform: 'scale(' + MENU_FROM + ')' }, { transform: 'none' }], { duration: 300, delay: 60, easing: MENU_SPRING, fill: 'backwards' });
+  menu.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, delay: 60, easing: 'ease-out', fill: 'backwards' });
+}
+// Fades the blur of the screen behind in or out.
+function peekBlur(on, ms) {
+  const k = [{ filter: 'blur(0px) saturate(1)' }, { filter: BLUR_ON }];
+  $app.querySelectorAll(':scope > .screen > *').forEach((el) => { if (el.animate) el.animate(on ? k : k.slice().reverse(), { duration: ms, easing: 'ease-out' }); });
+}
+// Close: the old preview stays on screen (outside the app, not clickable) and settles back into the
+// card's spot while the blur fades out, then goes away.
+function peekGhost(peek, scrim, last) {
+  peek.className = 'peek-ghost';
+  peek.removeAttribute('role'); peek.removeAttribute('aria-modal'); peek.setAttribute('aria-hidden', 'true'); peek.inert = true;
+  const t = peek.querySelector('#sheet-title'); if (t) t.removeAttribute('id');
+  if (scrim) { scrim.className = 'peek-scrim-ghost'; scrim.removeAttribute('data-action'); }
+  if (!peek.animate) return;
+  document.body.append(...(scrim ? [scrim] : []), peek);
+  const done = () => { peek.remove(); if (scrim) scrim.remove(); };
+  const ease = { duration: 200, easing: 'cubic-bezier(.3,.7,.4,1)', fill: 'forwards' };
+  if (scrim) scrim.animate([{ opacity: 1 }, { opacity: 0 }], ease);
+  peekBlur(false, 200);
+  const card = peek.querySelector('.peek-card');
+  const menu = peek.querySelector('.peek-menu');
+  const back = last && $app.querySelector('.task-main[data-hold][data-id="' + CSS.escape(last.taskId) + '"]');
+  if (back && (!document.activeElement || document.activeElement === document.body)) back.focus({ preventScroll: true });
+  let a;
+  if (reduceMotion() || !card) a = peek.animate([{ opacity: 1 }, { opacity: 0 }], { ...ease, duration: 160 });
+  else {
+    menu.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(' + MENU_FROM + ')' }], { ...ease, duration: 160 });
+    const src = last && $app.querySelector('.task-main[data-hold][data-id="' + CSS.escape(last.taskId) + '"]');
+    const task = src && src.closest('.task');
+    let to = 'scale(.98)';
+    if (task) { const r = task.getBoundingClientRect(); to = 'translate(' + (r.left - card.offsetLeft) + 'px,' + (r.top - card.offsetTop) + 'px) scale(1)'; }
+    const glow = peek.querySelector('.peek-glow');
+    if (glow) glow.animate([{ opacity: 1 }, { opacity: 0 }], ease);
+    a = card.animate([{ transform: 'scale(' + PEEK_SCALE + ')', opacity: 1 }, { transform: to, opacity: 1, offset: 0.8 }, { transform: to, opacity: 0 }], { ...ease, duration: 240 });
+  }
+  a.onfinish = done;
+  setTimeout(done, 400);
 }
 
 // ---------- sheets ----------
@@ -635,6 +879,10 @@ function sheetHtml() {
         const m = byId.get(o.memberId);
         return '<button class="choice ' + (o.current ? 'on muted' : '') + '" data-action="move-to" data-id="' + esc(m.id) + '">' + avatar(m, 'sm') + '<b>' + esc(m.name) + '</b><span>' + (o.current ? 'Has it now \u00b7 ' : '') + fmtMin(o.total) + ' min a week</span></button>';
       }).join('') + '</div><div class="stack">' + closeLink('Cancel') + '</div>';
+  } else if (s.kind === 'task' && s.peek) {
+    inner = peekInner(s);
+    if (!inner) { ui.sheet = null; return ''; }
+    return '<div class="scrim peek-scrim" data-action="close-sheet"></div><div class="peek" role="dialog" aria-modal="true" aria-labelledby="sheet-title" tabindex="-1">' + inner + '</div>';
   } else if (s.kind === 'task') {
     const t = state.week.tasks.find((x) => x.id === s.taskId);
     const c = t && choreOf(t.choreId);
@@ -684,7 +932,11 @@ function render() {
   const screens = { splash, intro, welcome, setup1, library, setup3, home, people, history: historyScreen, guide };
   const toast = ui.toast && (!ui.sheet || ui.sheet.kind === 'recap') ? '<div class="toast' + (ui.toast.fading ? ' fading' : '') + '" role="status"><span>' + esc(ui.toast.text) + '</span>' + (ui.toast.undo ? '<button data-action="undo">Undo</button>' : '') + '</div>' : '';
   const active = document.activeElement && document.activeElement.id;
+  const prevPeek = $app.querySelector('.peek'), prevScrim = $app.querySelector('.peek-scrim');
   $app.innerHTML = screens[ui.screen]() + sheetHtml() + toast;
+  if (prevPeek && !(ui.sheet && ui.sheet.peek)) peekGhost(prevPeek, prevScrim, peekLast);
+  $app.classList.toggle('peek-open', !!(ui.sheet && ui.sheet.peek));
+  if (ui.sheet && ui.sheet.peek) layoutPeek();
   saveDraftNow();
   document.title = APP_NAME;
   fitBottomBar();
@@ -693,8 +945,9 @@ function render() {
   updateFades();
   if (ui.sheet && !ui.sheet.focused) {
     ui.sheet.focused = true;
-    const f = $app.querySelector('.sheet input, .sheet textarea, .sheet button');
-    if (f) f.focus();
+    const f = ui.sheet.peek ? $app.querySelector('.peek') : $app.querySelector('.sheet input, .sheet textarea, .sheet button');
+    if (f) f.focus({ preventScroll: true });
+    if (ui.sheet && ui.sheet.peek) animatePeek();
   } else if (active) {
     const el = document.getElementById(active);
     if (el) el.focus();
@@ -879,7 +1132,7 @@ const actions = {
     askPersist();
     window.scrollTo(0, 0);
   },
-  tab: (el) => { ui.tab = el.dataset.tab; ui.toast = null; render(); window.scrollTo(0, 0); },
+  tab: (el) => { todayOrder = null; ui.tab = el.dataset.tab; ui.toast = null; render(); window.scrollTo(0, 0); },
   person: (el) => { ui.person = el.dataset.id; render(); },
   'toggle-task': (el) => {
     // A second tap on the same check-off within 300 ms is a double tap, not an undo.
@@ -903,7 +1156,15 @@ const actions = {
   'backup-menu': () => { ui.sheet = { kind: 'backup-menu' }; render(); },
   'split-view': (el) => { ui.splitView = el.dataset.view; render(); },
   'start-fresh': () => { S.clearDraft(localStorage); stash = new Map(); ui.draft = newDraft(); ui.lib = null; ui.resumed = null; go('setup1'); },
-  'task-sheet': (el) => { ui.sheet = { kind: 'task', taskId: el.dataset.id, group: el.dataset.group ? el.dataset.group.split(' ') : null }; render(); },
+  'task-sheet': (el, e) => {
+    // Hold cards: a tap (pointer click) does nothing; keyboard Enter/Space (detail 0) opens the preview.
+    if (el.dataset.hold) { if (e && e.detail === 0) openPeek(el.dataset.id, el.dataset.group ? el.dataset.group.split(' ') : null, el); return; }
+    ui.sheet = { kind: 'task', taskId: el.dataset.id, group: el.dataset.group ? el.dataset.group.split(' ') : null }; render();
+  },
+  'task-peek': (el) => { const row = el.closest('.task'); openPeek(el.dataset.id, el.dataset.group ? el.dataset.group.split(' ') : null, row && row.querySelector('.task-main')); },
+  'peek-sub': () => peekSub('trade'),
+  'peek-back': () => peekSub(null),
+  'peek-all': () => { ui.sheet.subAll = true; render(); const m = $app.querySelector('.peek-menu'); if (m) m.querySelectorAll('.peek-act')[5]?.focus({ preventScroll: true }); },
   'hand-over': (el) => { const id = ui.sheet.taskId; ui.sheet = null; commitWithUndo(C.handOverTask(state, id, el.dataset.id)); },
   trade: (el) => { const id = ui.sheet.taskId; ui.sheet = null; commitWithUndo(C.swapTasks(state, id, el.dataset.id)); },
   undo: () => {
@@ -1027,12 +1288,13 @@ function applyShare(setup) {
 
 // ---------- events ----------
 $app.addEventListener('click', (e) => {
+  if (peekSuppress) { peekSuppress = false; e.preventDefault(); e.stopPropagation(); return; }
   const el = e.target.closest('[data-action]');
   if (!el || el.disabled) return;
   if (ui.screen === 'home' && checkRollover()) { e.preventDefault(); return; } // the app was open across midnight
   if (el.dataset.action !== 'toggle-task') lastToggle = { id: null, t: 0 }; // e.g. Undo in between: the next tap is deliberate
   const fn = actions[el.dataset.action];
-  if (fn) { e.preventDefault(); fn(el); }
+  if (fn) { e.preventDefault(); fn(el, e); }
 });
 const liveAvatar = (input, m) => { const av = input.closest('.person')?.querySelector('.av'); if (av) av.textContent = avatarText(m); };
 $app.addEventListener('input', (e) => {
@@ -1063,7 +1325,7 @@ $app.addEventListener('change', (e) => {
   }
 });
 let swipeY = null;
-$app.addEventListener('touchstart', (e) => { const sh = e.target.closest('.sheet'); swipeY = sh && sh.scrollTop <= 0 ? e.touches[0].clientY : null; }, { passive: true });
+$app.addEventListener('touchstart', (e) => { const sh = e.target.closest('.sheet, .peek'); swipeY = sh && sh.scrollTop <= 0 ? e.touches[0].clientY : null; }, { passive: true });
 $app.addEventListener('touchend', (e) => { if (swipeY != null && ui.sheet && e.changedTouches[0].clientY - swipeY > 90) { ui.sheet = null; render(); } swipeY = null; }, { passive: true });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && ui.sheet) { ui.sheet = null; render(); }
@@ -1110,9 +1372,8 @@ function checkRollover() {
   if (state.phase !== 'ready') return false;
   const next = C.rollover(state, day);
   if (next !== state) {
-    const s = next.streak;
     // The recap card already says how the week went; a toast would only cover Monday's list.
-    commit(next, { toast: C.recapFor(next) ? null : { text: s.current > 0 ? COPY.freshWeek + ' ' + s.current + '-week streak.' : COPY.freshWeek } });
+    commit(next, { toast: C.recapFor(next) ? null : { text: COPY.freshWeek } });
     return true;
   }
   if (dayChanged && ui.screen === 'home') { render(); return true; }
@@ -1168,3 +1429,53 @@ boot();
 if ('serviceWorker' in navigator && location.protocol !== 'file:' && !params.has('nosw')) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
+
+// ---------- hold gesture on chore cards ----------
+// A short wait, then the card sinks a little (0.98) while the finger stays down; at 400 ms it lifts into the preview.
+const HOLD_PRESS_MS = 80;
+const HOLD_OPEN_MS = 400;
+const HOLD_MOVE_PX = 10;
+let holdPress = null;
+let peekSuppress = false;
+let suppressTimer = 0;
+function armSuppress() {
+  peekSuppress = true;
+  clearTimeout(suppressTimer);
+  suppressTimer = setTimeout(() => { peekSuppress = false; }, 700);
+}
+function endHold() {
+  if (!holdPress) return;
+  clearTimeout(holdPress.pressT);
+  clearTimeout(holdPress.openT);
+  if (!holdPress.opened) holdPress.card.classList.remove('hold-press');
+  if (holdPress.opened) armSuppress();
+  holdPress = null;
+}
+$app.addEventListener('pointerdown', (e) => {
+  peekSuppress = false;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (ui.sheet) return;
+  if (e.target.closest('.check, .letgo-btn, .more-btn')) return;
+  const main = e.target.closest('.task .task-main[data-hold]');
+  if (!main) return;
+  endHold();
+  const card = main.closest('.task');
+  holdPress = { main, card, id: e.pointerId, x: e.clientX, y: e.clientY, opened: false };
+  holdPress.pressT = setTimeout(() => { if (holdPress && !holdPress.opened) card.classList.add('hold-press'); }, HOLD_PRESS_MS);
+  holdPress.openT = setTimeout(() => {
+    if (!holdPress) return;
+    holdPress.opened = true;
+    try { if (navigator.vibrate) navigator.vibrate(8); } catch { /* unsupported */ }
+    openPeek(main.dataset.id, main.dataset.group ? main.dataset.group.split(' ') : null, main);
+    armSuppress();
+  }, HOLD_OPEN_MS);
+});
+$app.addEventListener('pointermove', (e) => {
+  if (!holdPress || holdPress.opened || e.pointerId !== holdPress.id) return;
+  if (Math.hypot(e.clientX - holdPress.x, e.clientY - holdPress.y) > HOLD_MOVE_PX) endHold();
+});
+$app.addEventListener('pointerup', endHold);
+$app.addEventListener('pointercancel', endHold);
+window.addEventListener('scroll', () => { if (holdPress && !holdPress.opened) endHold(); }, { passive: true, capture: true });
+window.addEventListener('resize', () => { if (ui.sheet && ui.sheet.peek) layoutPeek(true); });
+$app.addEventListener('contextmenu', (e) => { if (e.target.closest('.task')) e.preventDefault(); });

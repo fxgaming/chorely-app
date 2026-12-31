@@ -556,6 +556,7 @@ export function rollover(state, todayIso) {
   const summary = weekSummary(state);
   const history = summary.tasksTotal > 0 ? [summary, ...state.history].slice(0, HISTORY_LIMIT) : state.history;
   const skipped = daysBetween(state.week.start, current) / 7 - 1;
+  const dayLog = mergeDayLog(state.dayLog, closedDayRecords(state, skipped));
   const days = 7 - (state.week.firstDay || 0);
   // A one- or two-day first week neither adds to nor resets the streak.
   const short = days <= SHORT_WEEK_DAYS;
@@ -569,11 +570,80 @@ export function rollover(state, todayIso) {
   return {
     ...rest,
     history,
+    dayLog,
     streak,
     week: { start: current, tasks: buildWeekTasks(state.household.chores, current) },
     undo: [],
     ...(recap ? { recap } : {}),
   };
+}
+
+// ---------- daily streak (preview) ----------
+// One streak, counted in days. A day counts when every chore due that day got done. A day with no
+// chores neither counts nor breaks it. Today only counts once it is finished and never breaks the
+// streak while it is still open. Each Monday-to-Sunday week forgives one missed day as a rest day;
+// a second missed day in the same week starts the streak over.
+// Closed weeks keep one small record per day in state.dayLog, written at rollover, because the
+// weekly history only stores weekly totals. The current week is read live from its tasks, so a
+// missed chore finished later in the week still completes its day.
+export const DAY_LOG_LIMIT = 371; // 53 weeks of days
+
+function dayRecord(weekStart, day, tasks) {
+  const due = tasks.filter((t) => t.day === day);
+  return { d: addDays(weekStart, day), t: due.length, n: due.filter((t) => t.done).length };
+}
+
+/** Day records for the week being closed, plus any weeks the app skipped (their chores count as not done). */
+function closedDayRecords(state, skipped) {
+  const out = [];
+  const first = state.week.firstDay || 0;
+  for (let day = first; day <= 6; day++) out.push(dayRecord(state.week.start, day, state.week.tasks));
+  for (let k = 1; k <= Math.min(skipped, 53); k++) {
+    const ws = addDays(state.week.start, 7 * k);
+    const tasks = buildWeekTasks(state.household.chores, ws).map((t) => ({ ...t, done: false }));
+    for (let day = 0; day <= 6; day++) out.push(dayRecord(ws, day, tasks));
+  }
+  return out;
+}
+
+function mergeDayLog(old, add) {
+  const map = new Map((Array.isArray(old) ? old : []).map((e) => [e.d, e]));
+  for (const e of add) map.set(e.d, e);
+  return [...map.values()].sort((a, b) => (a.d < b.d ? -1 : 1)).slice(-DAY_LOG_LIMIT);
+}
+
+/**
+ * The daily household streak on todayIso.
+ * Returns { current, best, restDays } where restDays are the missed days forgiven as rest days.
+ */
+export function dailyStreak(state, todayIso) {
+  if (state.phase !== 'ready') return { current: 0, best: 0, restDays: [] };
+  const days = (Array.isArray(state.dayLog) ? state.dayLog : []).filter((e) => e.d < state.week.start);
+  const today = todayIndex(state, todayIso);
+  const first = state.week.firstDay || 0;
+  for (let day = first; day <= today; day++) {
+    const rec = dayRecord(state.week.start, day, state.week.tasks);
+    if (rec.d <= todayIso) days.push(rec);
+  }
+  days.sort((a, b) => (a.d < b.d ? -1 : 1));
+  let current = 0, best = 0;
+  const restUsed = new Set();
+  const restDays = [];
+  for (const e of days) {
+    if (!e.t) continue; // no chores that day: neither counts nor breaks
+    if (e.n >= e.t) { current++; best = Math.max(best, current); continue; }
+    if (e.d === todayIso) continue; // today is still open
+    const wk = weekStartOf(e.d);
+    if (restUsed.has(wk)) { current = 0; continue; }
+    restUsed.add(wk);
+    restDays.push(e.d);
+  }
+  return { current, best, restDays };
+}
+
+/** Did the week that starts on weekStart use its rest day? */
+export function restDayUsedIn(state, todayIso, weekStart) {
+  return dailyStreak(state, todayIso).restDays.some((d) => weekStartOf(d) === weekStart);
 }
 
 // ---------- Monday recap ----------
